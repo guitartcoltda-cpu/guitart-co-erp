@@ -4,7 +4,7 @@
 # equipe só percebeu pelo sistema ficando fora do ar. O plano gratuito guarda só
 # 1 dia de logs, então saber a HORA EXATA da queda é essencial para investigar.
 #
-# O que faz: a cada ~15 minutos faz UMA leitura simples (1 linha da tabela
+# O que faz: a cada hora (no minuto 17) faz UMA leitura simples (1 linha da tabela
 # settings, sem alterar nada) na API do banco, com até 3 tentativas. Se nenhuma
 # responder em 200, a execução FALHA — e o GitHub avisa por e-mail (e pelo app do
 # GitHub no celular, se estiver instalado) quem criou este arquivo. O histórico
@@ -20,7 +20,7 @@ name: Vigia do banco
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
