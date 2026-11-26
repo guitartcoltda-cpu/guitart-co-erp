@@ -100,6 +100,8 @@ async function openPage(device, server, opts) {
   w.toasts = [];
   w.Toast = { show: (m, t) => w.toasts.push(m) };
   w.console.error = () => {}; w.console.warn = () => {};
+  // 26/11/2026: avisos técnicos de conexão só aparecem para Administrador/Desenvolvedor.
+  w.CurrentUser = { get: () => (opts.role === "equipe" ? { id: "u9", role: "Recepcionista" } : { id: "u1", role: "Administrador" }), isLoginPage: () => false };
   w.eval(DBJS);
   if (opts.waitReady !== false) await w.DB.ready;
   return w;
@@ -251,7 +253,9 @@ function dataRequests(server) { return server.reqs.filter(r => r.op === "select"
     server.readsDown = true;
     const w2 = await openPage(dev, server);
     ok(w2.DB.all("appointments").length === 4, "sem internet, abre com a última cópia do aparelho");
-    ok(w2.toasts.some(m => /Conexão instável/.test(m)), "avisa que é a última cópia");
+    ok(w2.toasts.some(m => /Conexão instável/.test(m)), "avisa (administrador) que é a última cópia");
+    const w2e = await openPage(dev, server, { role: "equipe" });
+    ok(w2e.DB.all("appointments").length === 4 && !w2e.toasts.some(m => /Conexão instável|Sem conexão/.test(m)), "equipe: abre com a cópia local e NÃO vê aviso assustador");
   }
 
   // ---------- 9. Tela de login só busca usuários e configurações ----------
@@ -300,7 +304,7 @@ function dataRequests(server) { return server.reqs.filter(r => r.op === "select"
     const dt = Date.now() - t0;
     ok(dt >= 8000 && dt < 12000, "abre com a cópia local depois de ~9s (levou " + dt + "ms)");
     ok(w.DB.all("appointments").length === 4, "dados da cópia local disponíveis");
-    ok(w.toasts.some(m => /Conexão lenta/.test(m)), "avisa que abriu com a última cópia");
+    ok(w.toasts.some(m => /Conexão lenta/.test(m)), "avisa (administrador) que abriu com a última cópia");
   }
 
   // ---------- 12. Soma/subtração de estoque: leitura que falha é repetida; nada em dobro ----------

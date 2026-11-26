@@ -94,7 +94,7 @@ async function openPage(device, server, opts) {
   const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only", url: "https://x.test/" + (opts.page || "agenda.html") });
   const w = dom.window;
   w.indexedDB = device.idb; w.IDBKeyRange = IDBKeyRange;
-  w.ENV = { SUPABASE_URL: "https://fake", SUPABASE_ANON_KEY: "k" };
+  w.ENV = { SUPABASE_URL: "https://fake", SUPABASE_ANON_KEY: "k", OFFLINE_LOCK: opts.lock !== false };
   w.__opts = null;
   w.supabase = { createClient: (u, k, o) => { w.__opts = o; return { from: server.from }; } };
   w.toasts = [];
@@ -311,6 +311,83 @@ function serverSig(server) { return JSON.stringify(server.tables); }
     const pend = w.DB.insert("clients", { name: "Pos-recuperacao" });
     await until(() => server.has("clients", pend.id));
     ok(server.has("clients", pend.id), "7h: depois de liberar, grava normal");
+  }
+
+  // ---------- 8. MODO PADRÃO (26/11/2026): servidor cai e a equipe NÃO vê nada nem é bloqueada; nada se perde ----------
+  {
+    const server = makeServer(); seed(server);
+    let user = { id: "u9", role: "Recepcionista" };      // equipe, não admin
+    const w = await openPage(makeDevice(), server, { lock: false, waitReady: false });
+    w.CurrentUser = { get: () => user, isLoginPage: () => false };
+    await w.DB.ready;
+    const barOf = () => w.document.getElementById("salao-offline-bar");
+    const pendOf = () => w.document.getElementById("salao-pending-bar");
+    server.writesDown = true; server.readsDown = true;   // servidor não responde
+    const rec = w.DB.insert("clients", { name: "Salvo durante a queda" });
+    ok(rec && w.DB.get("clients", rec.id) && w.DB.pendingCount() === 1, "8a: equipe: durante a queda a alteração é ACEITA e entra na fila do aparelho");
+    await until(() => w.DB.isOffline(), 8000);
+    ok(w.DB.isOffline() && !w.DB.writesLocked(), "8b: servidor caiu (detectado) mas as gravações NÃO ficam travadas");
+    ok(!barOf() && !w.document.body.classList.contains("salao-offline"), "8c: equipe: nenhuma faixa vermelha");
+    ok(!pendOf(), "8d: equipe: nenhum aviso de pendência em falha curta");
+    ok(w.toasts.length === 0, "8e: equipe: nenhum aviso/toast de erro de conexão (viu: " + JSON.stringify(w.toasts) + ")");
+    gesture(w);
+    let err = null, up = null, rm = null;
+    try { up = w.DB.update("clients", "c0", { name: "Editado na queda" }); rm = w.DB.remove("clients", "c1"); w.DB.insert("clients", { name: "Outro" }); w.DB.log("Teste", "durante a queda"); } catch (e) { err = e; }
+    ok(!err && up && up.name === "Editado na queda" && rm === true && w.DB.get("clients", "c0").name === "Editado na queda", "8f: após clique, inserir/editar/excluir/registrar log seguem funcionando sem erro");
+    ok(w.DB.pendingCount() >= 4, "8g: todas as alterações aguardam na fila do aparelho (" + w.DB.pendingCount() + ")");
+    ok(w.toasts.length === 0, "8h: continua sem avisos vermelhos para a equipe");
+
+    // admin passa a olhar: vê o aviso técnico (explica que nada está bloqueado)
+    user = { id: "u1", role: "Administrador" };
+    w.DB.checkConnection();
+    await wait(150);
+    ok(barOf() && /Servidor do sistema sem resposta/.test(barOf().textContent) && /só para administradores/.test(barOf().textContent) && !/só para consulta/.test(barOf().textContent), "8i: administrador vê a faixa técnica, sem dizer que está bloqueado");
+    await until(() => pendOf(), 12000);
+    ok(pendOf() && /alteraç/.test(pendOf().textContent), "8j: administrador vê o aviso de alterações pendentes");
+    user = { id: "u9", role: "Recepcionista" };
+    w.DB.checkConnection();
+    await wait(150);
+    ok(!barOf() && !w.document.body.classList.contains("salao-offline"), "8k: de volta à equipe, a faixa some");
+
+    // pendência longa (>10 min): aviso calmo para todos, sem vermelho e sem botão
+    pendOf() && pendOf().remove();
+    const realNow = w.Date.now.bind(w.Date);
+    w.Date.now = () => realNow() + 11 * 60 * 1000;
+    w.DB.flushPending && w.DB.flushPending();
+    await until(() => pendOf(), 6000);
+    const pb = pendOf();
+    ok(pb && /Sincronizando/.test(pb.textContent) && !/erro|Sem conexão|só para consulta/i.test(pb.textContent), "8l: pendência > 10 min: equipe vê aviso calmo (Sincronizando…)");
+    ok(pb && !/rgb\(180, 83, 9\)|#b45309|185|b91c1c/i.test(pb.style.background || "") && pb.querySelector("button").style.display === "none", "8m: aviso calmo: cor neutra e sem botão");
+    w.Date.now = realNow;
+
+    const toastsEquipe = w.toasts.length; // (o que apareceu enquanto o admin olhava não conta)
+    // servidor volta: tudo que ficou na fila chega ao servidor, nada se perde, avisos somem
+    server.writesDown = false; server.readsDown = false;
+    let d = false; w.DB.checkConnection(() => { d = true; }, true);
+    await until(() => d && !w.DB.isOffline() && w.DB.pendingCount() === 0, 8000);
+    ok(!w.DB.isOffline() && w.DB.pendingCount() === 0, "8n: servidor voltou: libera e a fila esvazia");
+    ok(server.has("clients", rec.id) && server.get("clients", rec.id).name === "Salvo durante a queda", "8o: o que foi salvo durante a queda chegou ao servidor (nada se perdeu)");
+    ok(server.get("clients", "c0").name === "Editado na queda" && !server.has("clients", "c1"), "8p: edição e exclusão feitas durante a queda também chegaram");
+    ok(server.tables.activityLog && server.tables.activityLog.some(r => r.data.action === "Teste"), "8q: o log de atividade registrado durante a queda também chegou");
+    ok(!barOf() && !pendOf(), "8r: sem faixas depois de normalizar");
+    ok(w.toasts.length === toastsEquipe, "8s: depois de voltar, a equipe continua sem ver aviso nenhum (novos toasts: " + JSON.stringify(w.toasts.slice(toastsEquipe)) + ")");
+  }
+
+  // ---------- 8b. Parte visual no modo padrão: botões NÃO ficam esmaecidos/bloqueados com o servidor fora ----------
+  {
+    const layoutSrc = fs.readFileSync(path.join(root, "assets", "js", "layout.js"), "utf8");
+    const dom = new JSDOM('<!doctype html><body><div class="page-content"><button id="btn-new-client" class="btn btn-primary">Novo Cliente</button><button class="btn btn-ghost btn-icon" id="del"><i class="fa-solid fa-trash"></i></button></div></body>', { runScripts: "outside-only", url: "https://x.test/clientes.html" });
+    const w = dom.window;
+    w.DB = { isOffline: () => true, writesLocked: () => false, ready: new Promise(() => {}) };
+    w.toasts = []; w.Toast = { show: m => w.toasts.push(m) };
+    w.CurrentUser = { isLoginPage: () => true, get: () => null };
+    w.console.error = () => {};
+    w.eval(layoutSrc);
+    w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
+    w.dispatchEvent(new w.CustomEvent("salao:connection", { detail: { offline: true } }));
+    let n = 0; w.document.getElementById("btn-new-client").addEventListener("click", () => { n++; });
+    w.document.getElementById("btn-new-client").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+    ok(n === 1 && !w.document.querySelector(".offline-blocked") && w.toasts.length === 0, "8t: servidor fora no modo padrão: botões funcionam, nada esmaecido, nenhum aviso");
   }
 
   console.log("\n" + passed + " passaram, " + failed + " falharam");
