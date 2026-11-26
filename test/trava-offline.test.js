@@ -45,6 +45,7 @@ function makeServer() {
       if (isWrite && srv.writesDown) return { error: { message: "TypeError: Failed to fetch" } };
       if (!isWrite && srv.hangReads) return new Promise(() => {});
       if (!isWrite && srv.readsDown) return { error: { message: "TypeError: Failed to fetch" } };
+      if (!isWrite && srv.failTables && srv.failTables[name.replace(/_boot$/, "")]) return { error: { message: "TypeError: Failed to fetch" } };
       await wait(1);
       const base = name.replace(/_boot$/, "");
       if (st.op === "upsert") { (Array.isArray(st.payload) ? st.payload : [st.payload]).forEach(p => srv.put(base, p.data)); return { error: null }; }
@@ -282,6 +283,34 @@ function serverSig(server) { return JSON.stringify(server.tables); }
     Object.keys(clicks).forEach(k => delete clicks[k]);
     click("ccg-save");
     ok(clicks["ccg-save"] === 1, "6g: ao voltar, botão funciona de novo");
+  }
+
+  // ---------- 7. Servidor lento com a internet boa (26/11/2026): texto claro e atualização pesada com espera ----------
+  {
+    const server = makeServer(); seed(server);
+    const w = await openPage(makeDevice(), server);
+    server.failTables = { clients: true };           // o servidor responde à pergunta leve, mas uma tabela falha
+    setOnline(w, false);
+    ok(w.DB.isOffline(), "7a: travado");
+    ok(/Sem conexão\.\s/.test(w.document.getElementById("salao-offline-bar").textContent) && /internet/.test(w.document.getElementById("salao-offline-bar").textContent), "7b: sem rede: texto fala da internet");
+    setOnline(w, true);                               // navegador diz que há rede; o servidor é que não atende
+    await until(() => w.DB.isOffline() && /Sua internet está funcionando/.test(w.document.getElementById("salao-offline-bar").textContent), 4000);
+    const txt = w.document.getElementById("salao-offline-bar").textContent;
+    ok(/Sem conexão com o servidor/.test(txt) && /Sua internet está funcionando/.test(txt) && /só para consulta/.test(txt), "7c: com rede e servidor sem responder: texto diz que a internet está ok e o servidor é que demora");
+    ok(w.DB.isOffline(), "7d: continua travado (tabela falhando)");
+    const nClients = () => server.reqs.filter(x => x.table === "clients").length;
+    await wait(100);
+    const n0 = nClients();
+    for (let i = 0; i < 3; i++) { let d = false; w.DB.checkConnection(() => { d = true; }); await until(() => d); }
+    ok(nClients() === n0, "7e: tentativas seguidas dentro da espera NÃO refazem a atualização pesada (só a pergunta leve)");
+    let d2 = false; w.DB.checkConnection(() => { d2 = true; }, true); await until(() => d2);
+    ok(nClients() > n0, "7f: 'Tentar agora' (forçado) ignora a espera e tenta de verdade");
+    server.failTables = null;
+    d2 = false; w.DB.checkConnection(() => { d2 = true; }, true); await until(() => d2 && !w.DB.isOffline(), 4000);
+    ok(!w.DB.isOffline() && !w.document.getElementById("salao-offline-bar"), "7g: servidor voltou: libera e a faixa some");
+    const pend = w.DB.insert("clients", { name: "Pos-recuperacao" });
+    await until(() => server.has("clients", pend.id));
+    ok(server.has("clients", pend.id), "7h: depois de liberar, grava normal");
   }
 
   console.log("\n" + passed + " passaram, " + failed + " falharam");
