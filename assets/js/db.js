@@ -731,7 +731,7 @@
     var n = keys.length;
     showBar("salao-pending-bar",
       n + (n === 1 ? " alteração ainda não chegou" : " alterações ainda não chegaram") +
-      " ao servidor. Está guardada neste aparelho e será enviada sozinha — mantenha o sistema aberto e confira a internet.",
+      " ao servidor. Está guardada neste aparelho e será enviada sozinha assim que o servidor responder — mantenha o sistema aberto.",
       "#b45309", true, function () { flushAll(); });
   }
 
@@ -883,6 +883,24 @@
     return e;
   }
 
+  // 26/11/2026 — a faixa dizia "volta quando a internet voltar" mesmo quando a
+  // internet do aparelho estava ótima e quem não respondia era o servidor
+  // (banco do Supabase sobrecarregado). Agora o texto diz qual dos dois é.
+  function offlineMessageHtml() {
+    var netUp = !(global.navigator && global.navigator.onLine === false);
+    if (netUp) {
+      return "<strong>Sem conexão com o servidor do sistema.</strong> Sua internet está funcionando, mas o servidor está demorando para responder. " +
+        "O sistema está só para consulta e volta sozinho assim que ele responder — nada é perdido.";
+    }
+    return "<strong>Sem conexão.</strong> O sistema está só para consulta — alterações ficam bloqueadas até a internet voltar.";
+  }
+  function refreshOfflineMessage() {
+    ui(function (doc) {
+      var m = doc.getElementById("salao-offline-msg");
+      if (m) m.innerHTML = offlineMessageHtml();
+    });
+  }
+
   function showOfflineBar() {
     ui(function (doc) {
       var el = doc.getElementById("salao-offline-bar");
@@ -894,14 +912,15 @@
           "padding:7px 12px;background:#b91c1c;color:#fff;display:flex;align-items:center;justify-content:center;gap:10px;" +
           "font:13.5px/1.3 system-ui,-apple-system,Segoe UI,sans-serif;text-align:left;box-shadow:0 2px 10px rgba(0,0,0,.3);";
         var span = doc.createElement("span");
+        span.id = "salao-offline-msg";
         span.style.cssText = "flex:1 1 auto;max-width:760px;";
-        span.innerHTML = "<strong>Sem conexão.</strong> O sistema está só para consulta — alterações ficam bloqueadas até a internet voltar.";
+        span.innerHTML = offlineMessageHtml();
         el.appendChild(span);
         var btn = doc.createElement("button");
         btn.type = "button";
         btn.textContent = "Tentar agora";
         btn.style.cssText = "flex:0 0 auto;border:0;border-radius:8px;padding:6px 12px;font:inherit;font-weight:700;cursor:pointer;background:#fff;color:#7f1d1d;";
-        btn.onclick = function () { btn.textContent = "Verificando…"; tryUnlock(function () { btn.textContent = "Tentar agora"; }); };
+        btn.onclick = function () { btn.textContent = "Verificando…"; tryUnlock(function () { btn.textContent = "Tentar agora"; }, true); };
         el.appendChild(btn);
         doc.body.insertBefore(el, doc.body.firstChild);
       }
@@ -924,7 +943,7 @@
       showOfflineBar();
       if (!_probeTimer) _probeTimer = setInterval(function () { tryUnlock(); }, PROBE_MS);
     } else {
-      _netFails = 0;
+      _netFails = 0; _catchUpFails = 0; _catchUpNextAt = 0;
       if (_probeTimer) { clearInterval(_probeTimer); _probeTimer = null; }
       hideOfflineBar();
       if (global.Toast) global.Toast.show("Conexão restabelecida — dados atualizados. Você já pode editar.", "success");
@@ -973,10 +992,31 @@
     });
   }
 
-  function tryUnlock(done) {
+  // 26/11/2026 — Antes, assim que o servidor respondia à pergunta leve, TODO
+  // aparelho "sem conexão" refazia a atualização pesada de todas as tabelas, e
+  // se ela falhasse (servidor ainda lento) repetia a cada 5 s. Com vários
+  // aparelhos juntos isso sufocava um banco já no limite e atrasava a
+  // recuperação. Agora a atualização pesada espera cada vez mais entre as
+  // tentativas (5 s, 10 s, 20 s... até 60 s, com sorteio de alguns segundos
+  // para os aparelhos não baterem juntos). A pergunta leve continua a cada 5 s,
+  // e o botão "Tentar agora" ignora a espera.
+  var _catchUpFails = 0, _catchUpNextAt = 0;
+  function tryUnlock(done, force) {
     if (!_offline || _unlocking) { if (done) done(); return; }
     _unlocking = true;
-    probe().then(function (ok) { return ok ? catchUp() : false; }).then(function (ok) {
+    refreshOfflineMessage();
+    probe().then(function (ok) {
+      if (!ok) return false;
+      if (!force && Date.now() < _catchUpNextAt) return false; // ainda na espera entre tentativas pesadas
+      return catchUp().then(function (good) {
+        if (good) { _catchUpFails = 0; _catchUpNextAt = 0; }
+        else {
+          _catchUpFails++;
+          _catchUpNextAt = Date.now() + Math.min(60000, 5000 * Math.pow(2, _catchUpFails - 1)) + Math.floor(Math.random() * 3000);
+        }
+        return good;
+      });
+    }).then(function (ok) {
       _unlocking = false;
       if (ok) setOffline(false);
       if (done) done();
@@ -1945,7 +1985,7 @@
     pendingCount: function () { return pendingCount(); },
     // Trava offline (ver "TRAVA OFFLINE" acima).
     isOffline: function () { return _offline; },
-    checkConnection: function (done) { tryUnlock(done); },
+    checkConnection: function (done, force) { tryUnlock(done, force); },
     // Atualização ao vivo — ver refreshTables. Resolve com a lista de tabelas
     // cujo conteúdo mudou.
     refresh: function (tables, opts) { return refreshTables(tables, !(opts && opts.withCount === false)); },
