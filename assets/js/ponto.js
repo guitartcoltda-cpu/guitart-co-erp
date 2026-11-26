@@ -307,7 +307,7 @@
     // Trava offline (29/10/2026): sem conexão com o servidor o ponto NÃO é
     // registrado (só vale a batida que chegou ao servidor). Nada é gravado.
     if (DB.isOffline && DB.isOffline()) {
-      Toast.show("Sem conexão — o ponto não foi registrado. Quando a internet voltar, tire a selfie de novo.", "danger");
+      Toast.show("Não foi possível registrar o ponto agora — o servidor não respondeu. Tente de novo em instantes (o ponto só vale quando chega ao servidor).", "danger");
       renderDay();
       return;
     }

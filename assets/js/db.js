@@ -42,6 +42,29 @@
   var ENV = global.ENV || {};
   var supa = null;
 
+  // 26/11/2026 — MODO DE QUEDA DO SERVIDOR (pedido do João).
+  // Antes (29/10) o sistema virava "só consulta" e mostrava uma faixa vermelha
+  // para TODOS quando o servidor não respondia — e a equipe se assustava, mesmo
+  // com a internet boa. Agora o padrão é: o sistema CONTINUA aceitando as
+  // alterações (ficam na fila durável do aparelho — IndexedDB — e saem sozinhas
+  // quando o servidor volta; nada se perde) e os avisos técnicos só aparecem
+  // para Administrador/Desenvolvedor. Quem não é admin só vê um aviso calmo se
+  // algo ficar pendente por mais de PENDING_CALM_MS.
+  // Para voltar ao modo antigo (trava total + faixa vermelha para todos):
+  // ENV.OFFLINE_LOCK = true em assets/js/env-config.js.
+  var OFFLINE_LOCK = !!ENV.OFFLINE_LOCK;
+  var ADMIN_ROLES = ["Administrador", "Desenvolvedor"];
+  var PENDING_CALM_MS = 10 * 60 * 1000;
+  function isAdminViewer() {
+    try {
+      var u = global.CurrentUser && global.CurrentUser.get ? global.CurrentUser.get() : null;
+      return !!(u && ADMIN_ROLES.indexOf(u.role) !== -1);
+    } catch (e) { return false; }
+  }
+  // Quem enxerga os avisos técnicos de conexão: todos no modo de trava; só admin no modo padrão.
+  function showTech() { return OFFLINE_LOCK || isAdminViewer(); }
+  function techToast(msg, type) { if (global.Toast && showTech()) global.Toast.show(msg, type); }
+
   if (!ENV.SUPABASE_URL || !ENV.SUPABASE_ANON_KEY) {
     console.error("Supabase não configurado (assets/js/env-config.js) — o sistema não consegue carregar/salvar dados sem essas chaves.");
   } else if (!global.supabase || !global.supabase.createClient) {
@@ -717,22 +740,36 @@
       if (_obBannerShown) {
         _obBannerShown = false;
         hideBar("salao-pending-bar");
-        if (global.Toast) global.Toast.show("Tudo salvo no servidor.", "success");
+        techToast("Tudo salvo no servidor.", "success");
       }
       return;
     }
     var now = Date.now();
+    var oldestAge = 0;
     var slow = keys.some(function (k) {
       var e = _outbox[k];
-      return e.tries > 0 || e.dead || (now - Math.floor(e.t / 1000)) > 8000;
+      var age = now - Math.floor(e.t / 1000);
+      if (age > oldestAge) oldestAge = age;
+      return e.tries > 0 || e.dead || age > 8000;
     });
-    if (!slow) return;
-    _obBannerShown = true;
     var n = keys.length;
+    if (showTech()) {
+      if (!slow) return;
+      _obBannerShown = true;
+      showBar("salao-pending-bar",
+        n + (n === 1 ? " alteração ainda não chegou" : " alterações ainda não chegaram") +
+        " ao servidor. Está guardada neste aparelho e será enviada sozinha assim que o servidor responder — mantenha o sistema aberto.",
+        "#b45309", true, function () { flushAll(); });
+      return;
+    }
+    // Equipe (não admin): nada aparece em falhas curtas. Se algo ficar pendente
+    // por mais de PENDING_CALM_MS, um aviso calmo (sem vermelho/erro) para ninguém
+    // fechar o sistema ou limpar os dados do navegador sem saber.
+    if (oldestAge < PENDING_CALM_MS) return;
+    _obBannerShown = true;
     showBar("salao-pending-bar",
-      n + (n === 1 ? " alteração ainda não chegou" : " alterações ainda não chegaram") +
-      " ao servidor. Está guardada neste aparelho e será enviada sozinha assim que o servidor responder — mantenha o sistema aberto.",
-      "#b45309", true, function () { flushAll(); });
+      "Sincronizando com o servidor… suas alterações estão guardadas neste aparelho e serão enviadas sozinhas. Mantenha o sistema aberto.",
+      "#475569", false, null);
   }
 
   function notifyPending() {
@@ -888,11 +925,23 @@
   // (banco do Supabase sobrecarregado). Agora o texto diz qual dos dois é.
   function offlineMessageHtml() {
     var netUp = !(global.navigator && global.navigator.onLine === false);
+    if (!OFFLINE_LOCK) {
+      // Modo padrão (sem trava): só administradores veem; o texto diz que nada está bloqueado.
+      return (netUp
+        ? "<strong>Servidor do sistema sem resposta.</strong> A internet deste aparelho está funcionando; o servidor é que não está respondendo."
+        : "<strong>Aparelho sem internet.</strong>") +
+        " O sistema segue aceitando alterações: ficam guardadas neste aparelho e são enviadas sozinhas quando a conexão voltar. <em>(Aviso visível só para administradores.)</em>";
+    }
     if (netUp) {
       return "<strong>Sem conexão com o servidor do sistema.</strong> Sua internet está funcionando, mas o servidor está demorando para responder. " +
         "O sistema está só para consulta e volta sozinho assim que ele responder — nada é perdido.";
     }
     return "<strong>Sem conexão.</strong> O sistema está só para consulta — alterações ficam bloqueadas até a internet voltar.";
+  }
+  // O usuário logado pode só ficar conhecido depois (login): mostra/esconde a faixa conforme quem está olhando.
+  function reconcileOfflineBar() {
+    if (!_offline) return;
+    if (showTech()) showOfflineBar(); else hideOfflineBar();
   }
   function refreshOfflineMessage() {
     ui(function (doc) {
@@ -902,6 +951,7 @@
   }
 
   function showOfflineBar() {
+    if (!showTech()) return; // equipe não vê a faixa (modo padrão); admins e modo de trava, sim
     ui(function (doc) {
       var el = doc.getElementById("salao-offline-bar");
       if (!el) {
@@ -946,7 +996,7 @@
       _netFails = 0; _catchUpFails = 0; _catchUpNextAt = 0;
       if (_probeTimer) { clearInterval(_probeTimer); _probeTimer = null; }
       hideOfflineBar();
-      if (global.Toast) global.Toast.show("Conexão restabelecida — dados atualizados. Você já pode editar.", "success");
+      techToast(OFFLINE_LOCK ? "Conexão restabelecida — dados atualizados. Você já pode editar." : "Servidor voltou a responder — dados atualizados e alterações enviadas.", "success");
       flushAll();
       notifyUpdated();
     }
@@ -1004,6 +1054,7 @@
   function tryUnlock(done, force) {
     if (!_offline || _unlocking) { if (done) done(); return; }
     _unlocking = true;
+    reconcileOfflineBar();
     refreshOfflineMessage();
     probe().then(function (ok) {
       if (!ok) return false;
@@ -1034,7 +1085,7 @@
   // true = a gravação NÃO deve acontecer. `fallback` é o que a função devolve
   // quando a recusa é silenciosa (rotina de fundo, login).
   function writeLocked() {
-    if (!_offline) return false;
+    if (!_offline || !OFFLINE_LOCK) return false; // modo padrão: aceita e guarda na fila do aparelho
     warnBlocked();
     return true;
   }
@@ -1452,8 +1503,8 @@
         if (failedList.length && !_bootLight) {
           _bootFailed = failedList.slice();
           setOffline(true);
-          if (global.Toast && !late) {
-            global.Toast.show("Conexão instável — mostrando a última cópia salva neste aparelho. O sistema continua tentando atualizar sozinho.", "danger");
+          if (!late) {
+            techToast("Conexão instável — mostrando a última cópia salva neste aparelho. O sistema continua tentando atualizar sozinho.", "danger");
           }
           retryInBackground(failedList, 1);
         }
@@ -1473,7 +1524,7 @@
           // Sem nenhuma cópia local dessas tabelas e o servidor não respondeu:
           // não mostra tela vazia; avisa e tenta de novo (sem parar).
           var wait = Math.min(15000, 2000 * Math.pow(2, Math.min(n, 3)));
-          showBlocker("Não conseguimos carregar os dados do salão agora (internet lenta ou instável). Tentando de novo automaticamente…", function () {
+          showBlocker("Estamos carregando os dados do salão — o servidor está demorando para responder. Tentando de novo automaticamente…", function () {
             clearTimeout(retryTimer); attempt(failedList, 0);
           });
           var retryTimer = setTimeout(function () { attempt(failedList, n + 1); }, wait);
@@ -1495,7 +1546,7 @@
           earlyTimer = setTimeout(function () {
             if (_readyDone) return;
             hideBar("salao-slow-bar");
-            if (global.Toast) global.Toast.show("Conexão lenta — abrindo com a última cópia salva neste aparelho. Atualizando em segundo plano.", "danger");
+            techToast("Conexão lenta — abrindo com a última cópia salva neste aparelho. Atualizando em segundo plano.", "danger");
             resolveReady();
           }, EARLY_READY_MS);
         }
@@ -1581,9 +1632,9 @@
   function remoteFail(table, action, err) {
     console.error("Erro ao " + action + " no Supabase (tabela " + table + ")", err);
     var key = table + ":" + action;
-    if (global.Toast && !_warnedRecently[key]) {
+    if (global.Toast && showTech() && !_warnedRecently[key]) {
       _warnedRecently[key] = true;
-      global.Toast.show("Sem conexão com o servidor agora. Sua alteração ficou guardada neste aparelho e será enviada sozinha quando a internet voltar — não limpe os dados do navegador.", "danger");
+      global.Toast.show("Sem conexão com o servidor agora. Sua alteração ficou guardada neste aparelho e será enviada sozinha quando o servidor responder — não limpe os dados do navegador.", "danger");
       setTimeout(function () { _warnedRecently[key] = false; }, 15000);
     }
   }
@@ -1985,6 +2036,8 @@
     pendingCount: function () { return pendingCount(); },
     // Trava offline (ver "TRAVA OFFLINE" acima).
     isOffline: function () { return _offline; },
+    // true só no modo de trava (ENV.OFFLINE_LOCK): sem conexão as gravações são recusadas.
+    writesLocked: function () { return _offline && OFFLINE_LOCK; },
     checkConnection: function (done, force) { tryUnlock(done, force); },
     // Atualização ao vivo — ver refreshTables. Resolve com a lista de tabelas
     // cujo conteúdo mudou.
@@ -2369,7 +2422,7 @@
     // Records an entry in the activity log (auditoria). NUNCA apaga entradas
     // antigas (06/11/2026): o log é o respaldo do salão — ver isLogTable().
     log: function (action, description, extra) {
-      if (_offline) return null; // registro de atividade não é gravado enquanto a trava está ativa
+      if (_offline && OFFLINE_LOCK) return null; // modo de trava: log não é gravado; modo padrão: grava (fila do aparelho) — nenhuma atividade pode sumir
       var db = load();
       var entry = Object.assign({
         id: uid("log"),

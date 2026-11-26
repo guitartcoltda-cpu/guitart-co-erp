@@ -665,7 +665,14 @@
     var OK_ID = /(export|pdf|csv|xlsx|folha-ponto|backup|retry|close)/i;
     var observer = null, timer = null;
 
-    function isOffline() { return !!(global.DB && global.DB.isOffline && global.DB.isOffline()); }
+    // 26/11/2026: por padrão o sistema NÃO bloqueia mais botões quando o servidor
+    // cai (as alterações ficam guardadas no aparelho — ver db.js, OFFLINE_LOCK).
+    // Só bloqueia no modo de trava; sem DB.writesLocked (versão antiga), usa isOffline.
+    function isOffline() {
+      if (!global.DB) return false;
+      if (typeof global.DB.writesLocked === "function") return !!global.DB.writesLocked();
+      return !!(global.DB.isOffline && global.DB.isOffline());
+    }
 
     function isWriteControl(el) {
       if (!el || el.nodeType !== 1) return false;
