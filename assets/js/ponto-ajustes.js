@@ -136,7 +136,6 @@
         date: payload.date,
         type: payload.type,
         timestamp: buildTimestamp(payload.date, payload.requestedTime),
-        selfieDataUrl: null,
         reviewed: true,
         origin: "ajuste_aprovado",
         note: "Ajuste solicitado pelo funcionário: " + (payload.reason || "-")
@@ -145,7 +144,7 @@
     }
 
     // Ocorrência (falta justificada, atestado, folga/abono, outro): não é
-    // uma batida, só um registro do dia — sem selfie, sem "tipo" de passo.
+    // uma batida, só um registro do dia — sem "tipo" de passo.
     // Atestado e folga/abono podem cobrir um período (payload.endDate): cria
     // um registro por dia do período (limitado a 60 dias, rede de segurança
     // contra uma data final digitada errada por engano).
@@ -168,8 +167,7 @@
           date: d,
           type: kind,
           timestamp: buildTimestamp(d, "00:00"),
-          selfieDataUrl: null,
-          reviewed: true,
+            reviewed: true,
           origin: "ajuste_aprovado",
           note: payload.reason || null,
           attachment: payload.attachment || null

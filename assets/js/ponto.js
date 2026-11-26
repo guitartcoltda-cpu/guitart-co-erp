@@ -6,8 +6,9 @@
    (Funcionários → editar → "Bate ponto pelo sistema?") e cai no "Meu Dia":
    o fluxo de hoje (entrada, saída para almoço, volta do almoço e saída,
    nessa ordem, calculado sozinho a partir do que já foi batido), o botão
-   para bater o próximo passo (com selfie — é a forma de auditoria: quem
-   revisa depois, na tela Gestão de Ponto, confere se bate com a pessoa),
+   para bater o próximo passo (um toque, sem foto — a selfie foi desativada
+   em 26/11/2026 para aliviar o banco; a auditoria fica no histórico da
+   Gestão de Ponto: horário, quem registrou e quem editou),
    o espelho de ponto do mês (horas trabalhadas/extras/faltantes/saldo) e
    o botão para solicitar um ajuste ou registrar uma ocorrência do dia
    (falta justificada, atestado médico, folga/abono etc.) — que vai para
@@ -36,14 +37,14 @@
     renderPicker();
     // Atualização ao vivo (ver LiveRefresh em layout.js). Só atualiza o que é
     // seguro: a lista de funcionárias e a tela "Meu Dia" parada. Nunca mexe
-    // durante selfie, "Salvando...", tela de confirmação/erro nem nas abas de
+    // durante "Salvando...", tela de confirmação/erro nem nas abas de
     // assinatura (Folhas/Holerites), para não perder nada que esteja em curso.
     document.addEventListener("visibilitychange", function () { if (!document.hidden) _lastVisibleAt = Date.now(); });
     if (window.LiveRefresh) window.LiveRefresh.register(liveRefresh, { hot: ["timeClockEntries", "timeSheets", "payslips"], cold: ["employees"] });
   }
 
   function liveRefresh() {
-    // acabou de voltar da câmera/outro app: o campo da selfie pode estar prestes a disparar
+    // acabou de voltar de outro app/aba: espera um pouco antes de redesenhar
     if (Date.now() - _lastVisibleAt < 8000) return false; // false = "agora não": a atualização fica pendente
     var picker = document.getElementById("ponto-picker");
     if (picker && picker.style.display !== "none") { renderPicker(); return; }
@@ -162,9 +163,8 @@
       actionHtml = '<div class="ponto-day-status ponto-day-status-ok"><i class="fa-solid fa-circle-check"></i> Os 4 registros de hoje já foram feitos.</div>';
     } else {
       actionHtml =
-        '<div class="small text-muted mb-8">Próximo: <strong>' + Utils.escapeHtml(selectedStep.label) + '</strong> — tire uma selfie para confirmar, é o jeito de garantir que foi você mesmo quem bateu o ponto.</div>' +
-        '<label class="btn btn-primary" style="cursor:pointer;"><i class="fa-solid fa-camera"></i> Tirar Selfie e Registrar ' + Utils.escapeHtml(selectedStep.label) +
-          '<input type="file" id="ponto-selfie-input" accept="image/*" capture="user" style="display:none;"></label>' +
+        '<div class="small text-muted mb-8">Próximo: <strong>' + Utils.escapeHtml(selectedStep.label) + '</strong></div>' +
+        '<button type="button" class="btn btn-primary" id="ponto-register-btn"><i class="fa-solid ' + selectedStep.icon + '"></i> Registrar ' + Utils.escapeHtml(selectedStep.label) + '</button>' +
         '<div id="ponto-saving" class="small text-muted mt-8" style="display:none;">Salvando...</div>';
     }
 
@@ -199,28 +199,24 @@
     wireFolhaTabs(e);
     document.getElementById("ponto-open-adjust").addEventListener("click", function () { openAdjustModal(e); });
     if (selectedStep) {
-      document.getElementById("ponto-selfie-input").addEventListener("change", function (ev) {
-        var file = ev.target.files && ev.target.files[0];
-        if (!file) return;
-        var input = ev.target;
+      document.getElementById("ponto-register-btn").addEventListener("click", function (ev) {
+        var btn = ev.currentTarget;
+        var step = selectedStep;
+        if (!step || btn.disabled) return;
+        // SAÍDA ANTECIPADA (10/10/2026): saída final mais de 10 min antes do
+        // fim da jornada pede "liberada pela gerência? + motivo" ANTES de
+        // registrar. Cancelar não registra nada.
+        if (step.type === "saida" && PontoCalc.needsEarlyLeaveReason(e, Utils.todayISO(), new Date())) {
+          openEarlyLeaveModal(e, function (info) {
+            btn.disabled = true;
+            document.getElementById("ponto-saving").style.display = "";
+            saveEntry(e, step, info);
+          });
+          return;
+        }
+        btn.disabled = true; // evita toque duplo
         document.getElementById("ponto-saving").style.display = "";
-        Utils.fileToAvatarDataUrl(file, 240, function (dataUrl) {
-          if (!dataUrl) { Toast.show("Não foi possível carregar a selfie — tente de novo", "danger"); document.getElementById("ponto-saving").style.display = "none"; return; }
-          // SAÍDA ANTECIPADA (10/10/2026): saída final mais de 10 min antes do
-          // fim da jornada pede "liberada pela gerência? + motivo" ANTES de
-          // registrar. Cancelar não registra nada (a selfie é descartada).
-          var step = selectedStep;
-          if (step && step.type === "saida" && PontoCalc.needsEarlyLeaveReason(e, Utils.todayISO(), new Date())) {
-            document.getElementById("ponto-saving").style.display = "none";
-            try { input.value = ""; } catch (err) { /* ignora */ }
-            openEarlyLeaveModal(e, function (info) {
-              document.getElementById("ponto-saving").style.display = "";
-              saveEntry(e, step, dataUrl, info);
-            });
-            return;
-          }
-          saveEntry(e, selectedStep, dataUrl);
-        });
+        saveEntry(e, step);
       });
     }
     renderEspelho();
@@ -303,7 +299,7 @@
     });
   }
 
-  function saveEntry(e, step, selfieDataUrl, earlyInfo) {
+  function saveEntry(e, step, earlyInfo) {
     // Trava offline (29/10/2026): sem conexão com o servidor o ponto NÃO é
     // registrado (só vale a batida que chegou ao servidor). Nada é gravado.
     if (DB.isOffline && DB.isOffline()) {
@@ -312,7 +308,7 @@
       return;
     }
     // Rechecagem de última hora: se essa pessoa bateu esse mesmo passo em
-    // outra aba/aparelho nos segundos entre abrir a tela e tirar a selfie,
+    // outra aba/aparelho nos segundos entre abrir a tela e tocar no botão,
     // não deixa duplicar.
     var current = nextStepFor(e.id);
     if (!current || current.type !== step.type) {
@@ -326,7 +322,6 @@
       date: Utils.todayISO(),
       type: step.type,
       timestamp: new Date().toISOString(),
-      selfieDataUrl: selfieDataUrl,
       reviewed: false
     };
     var earlyMin = (earlyInfo && step.type === "saida") ? PontoCalc.earlyMinutes(e, record.date, record.timestamp) : 0;
@@ -342,8 +337,7 @@
       });
     }
     DB.log("Ponto", e.name + " registrou: " + step.label);
-    // BUG CORRIGIDO (18/09/2026): "tiramos a foto, enviamos, mas não dá
-    // baixa" — antes, a tela mostrava "Ponto registrado!" na hora (padrão
+    // BUG CORRIGIDO (18/09/2026): "enviamos, mas não dá baixa" — antes, a tela mostrava "Ponto registrado!" na hora (padrão
     // otimista do DB.insert, ver comentário em db.js), mesmo que a
     // sincronização com o servidor falhasse silenciosamente em segundo
     // plano por uma instabilidade de rede. Quem bateu o ponto via a
@@ -371,7 +365,7 @@
       '<div class="empty-state">' +
         '<div class="es-icon" style="color:var(--color-danger,#c0392b);"><i class="fa-solid fa-triangle-exclamation"></i></div>' +
         '<h4>Não foi possível confirmar o envio</h4>' +
-        '<p class="small text-muted">A foto foi tirada, mas não conseguimos confirmar que chegou ao servidor — costuma acontecer quando a internet cai por um instante. ' +
+        '<p class="small text-muted">O registro foi feito, mas não conseguimos confirmar que chegou ao servidor — costuma acontecer quando a internet cai por um instante. ' +
           '<strong>Não feche esta tela</strong>: toque em "Tentar Novamente".</p>' +
         '<button class="btn btn-primary mt-16" id="ponto-retry-sync"><i class="fa-solid fa-rotate-right"></i> Tentar Novamente</button>' +
         '<button class="btn btn-ghost mt-8" id="ponto-retry-back">Voltar</button>' +
