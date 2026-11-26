@@ -94,10 +94,9 @@ store.timeClockEntries.push(
 );
 try { w.eval(fs.readFileSync(path.join(root, "assets", "js", "ponto.js"), "utf8")); } catch (e) { errors.push("load: " + e.message); }
 
+// Selfie desativada (26/11/2026): bater o ponto é um toque no botão "Registrar ..."
 function pickSelfie() {
-  const input = w.document.getElementById("ponto-selfie-input");
-  Object.defineProperty(input, "files", { value: [{ name: "x.jpg" }], configurable: true });
-  input.dispatchEvent(new w.Event("change", { bubbles: true }));
+  w.document.getElementById("ponto-register-btn").click();
 }
 (async function () {
   w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
@@ -160,6 +159,11 @@ function pickSelfie() {
   pickSelfie(); await wait(30);
   const s2 = store.timeClockEntries.find(t => t.type === "saida");
   ok(!d.getElementById("el-confirm") && s2 && !s2.earlyLeave && store.approvals.length === 0, "5 min antes: registra direto, sem pergunta nem aprovação");
+
+  // 2g) SEM SELFIE: não existe campo de arquivo/câmera e a marcação não leva foto
+  ok(!d.getElementById("ponto-selfie-input") && !d.querySelector('input[type="file"][capture]'), "tela do ponto não tem campo de câmera/selfie");
+  ok(s2 && !("selfieDataUrl" in s2) && !s2.hasSelfie, "marcação gravada sem foto (nenhum campo selfieDataUrl)");
+  ok(!/selfie|foto/i.test((d.getElementById("ponto-confirm-body") || {}).textContent || ""), "tela não menciona selfie/foto");
 
   // 2h) ponto-ajustes.apply de entrada apagada não quebra
   let threw = false;
