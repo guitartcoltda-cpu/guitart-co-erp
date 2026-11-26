@@ -1,0 +1,60 @@
+# Vigia do banco de dados (criado em 26/11/2026).
+#
+# Por que existe: em 25-26/11 o banco do Supabase (plano gratuito) travou e a
+# equipe só percebeu pelo sistema ficando fora do ar. O plano gratuito guarda só
+# 1 dia de logs, então saber a HORA EXATA da queda é essencial para investigar.
+#
+# O que faz: a cada ~15 minutos faz UMA leitura simples (1 linha da tabela
+# settings, sem alterar nada) na API do banco, com até 3 tentativas. Se nenhuma
+# responder em 200, a execução FALHA — e o GitHub avisa por e-mail (e pelo app do
+# GitHub no celular, se estiver instalado) quem criou este arquivo. O histórico
+# de execuções (aba Actions) mostra a hora exata de cada falha e o tempo de
+# resposta de cada teste.
+#
+# Segurança: usa só a chave "anon" pública que já está em assets/js/env-config.js
+# (a mesma que o sistema usa no navegador). Não lê dados de clientes, não grava
+# nada, não tem permissão de escrita no repositório.
+#
+# Para desligar: apague este arquivo ou, na aba Actions, desative o workflow.
+name: Vigia do banco
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: assets/js/env-config.js
+          sparse-checkout-cone-mode: false
+
+      - name: Testa se o banco responde
+        run: |
+          URL=$(grep -o 'https://[a-z0-9]*\.supabase\.co' assets/js/env-config.js | head -1)
+          KEY=$(grep -o 'SUPABASE_ANON_KEY[^,]*' assets/js/env-config.js | grep -o '"[^"]*"$' | tr -d '"')
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "::error::Nao foi possivel ler a configuracao do Supabase"; exit 1; fi
+          ok=0
+          for i in 1 2 3; do
+            out=$(curl -s -o /dev/null -m 20 -w "%{http_code} %{time_total}" "$URL/rest/v1/settings?select=id&limit=1" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" || true)
+            echo "tentativa $i: HTTP e segundos = $out"
+            code=${out%% *}
+            if [ "$code" = "200" ]; then
+              ok=1
+              secs=${out##* }
+              if awk "BEGIN{exit !($secs > 3)}"; then echo "::warning::Banco respondeu, mas devagar (${secs}s)"; fi
+              break
+            fi
+            sleep 15
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::BANCO SEM RESPOSTA — verificar o painel do Supabase (reiniciar o projeto se persistir)"
+            exit 1
+          fi
