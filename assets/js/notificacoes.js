@@ -12,6 +12,15 @@
    Se um dia integrar a API do WhatsApp Business, o disparo automático
    pode plugar exatamente nesse mesmo fluxo — trocando o clique manual
    por uma chamada de API sobre os mesmos registros de `notifications`.
+
+   30/11/2026 — "Envio guiado" (a pedido do João, enquanto a contratação da
+   API oficial é decidida): regras de "vale enviar agora" (staleReason /
+   readiness — descartam confirmação de horário que já passou, lembrete
+   vencido, avaliação antiga, cliente que já voltou...), agrupamento de
+   várias notificações do mesmo cliente/dia numa mensagem só (buildQueue)
+   e markSentGroup. Essas mesmas regras servem de filtro de elegibilidade
+   quando o disparo virar automático. Nada aqui apaga ou altera registros:
+   só leitura, exceto markSent/markSentGroup/dismiss, que já existiam.
    ============================================================ */
 (function (global) {
   "use strict";
@@ -26,6 +35,7 @@
 
   var INACTIVE_THRESHOLD_DAYS = 45; // regra de reserva p/ cliente sem histórico suficiente p/ estimar recorrência
   var RECURRENCE_MIN_OCCURRENCES = 3; // mesmo mínimo usado na Central de Alertas (assets/js/recorrencia.js)
+  var REVIEW_MAX_DAYS = 3; // pedido de avaliação só vale até 3 dias depois do atendimento
   var REMINDER_HOUR = 17; // lembrete de véspera só é gerado a partir das 17h (ver syncDayBeforeRemindersIfDue)
 
   function firstName(name) { return (name || "").trim().split(" ")[0] || name || ""; }
@@ -61,7 +71,7 @@
         " dias desde sua última visita). Que tal marcar um novo horário? Estamos com a agenda aberta esperando por você!";
     },
     avaliacao: function (ctx) {
-      return "Oi, " + ctx.clientFirstName + "! Passou pela Guitart & Co. hoje para " + (ctx.serviceName || "seu atendimento") +
+      return "Oi, " + ctx.clientFirstName + "! Passou pela Guitart & Co. " + (ctx.whenLabel || "hoje") + " para " + (ctx.serviceName || "seu atendimento") +
         (ctx.employeeName ? " com " + ctx.employeeName : "") + " — esperamos que tenha gostado! Podemos contar com uma nota de 0 a 10 " +
         "e, se quiser, um comentário rápido sobre o atendimento? Isso nos ajuda muito a melhorar. Obrigado 🙏";
     },
@@ -268,6 +278,15 @@
     return syncAll();
   }
 
+  // "hoje" / "ontem" / "no dia 28/11/2026" — o pedido de avaliação nem sempre
+  // sai no mesmo dia do atendimento.
+  function whenLabelFor(dateISO) {
+    var today = Utils.todayISO();
+    if (!dateISO || dateISO === today) return "hoje";
+    if (dateISO === Utils.addDays(today, -1)) return "ontem";
+    return "no dia " + Utils.fmtDate(dateISO);
+  }
+
   function contextFor(n) {
     var client = DB.get("clients", n.clientId);
     var appt = n.appointmentId ? DB.get("appointments", n.appointmentId) : null;
@@ -281,6 +300,7 @@
       employeeName: employee ? employee.name : "",
       daysSince: (n.meta && n.meta.daysSince) || "",
       avgGap: (n.meta && n.meta.avgGap) || "",
+      whenLabel: appt ? whenLabelFor(appt.date) : "hoje",
       count: (n.meta && n.meta.count) || 0,
       totalLabel: (n.meta && n.meta.total != null && global.Utils) ? Utils.fmtMoney(n.meta.total) : ""
     };
@@ -326,6 +346,162 @@
     DB.update("notifications", id, { status: "cancelada" });
   }
 
+
+  // ---------------- Envio guiado: o que ainda vale enviar ----------------
+  function nowHM() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  // Motivo pelo qual uma notificação PENDENTE já não vale mais a pena enviar
+  // (texto curto para mostrar na tela), ou null se ainda vale. Só leitura.
+  function staleReason(n) {
+    var today = Utils.todayISO();
+    var appt = n.appointmentId ? DB.get("appointments", n.appointmentId) : null;
+    if (n.type === "confirmacao") {
+      if (!appt) return "Agendamento removido";
+      if (appt.status !== "agendado") return "Agendamento não está mais ativo";
+      if (appt.date < today || (appt.date === today && appt.time && appt.time <= nowHM())) return "O horário já passou";
+      return null;
+    }
+    if (n.type === "lembrete") {
+      if (!appt) return "Agendamento removido";
+      if (appt.status !== "agendado") return "Agendamento não está mais ativo";
+      if (appt.date <= today) return "Lembrete de véspera já expirou";
+      return null;
+    }
+    if (n.type === "avaliacao") {
+      if (!appt) return "Atendimento removido";
+      if (Utils.daysBetween(appt.date, today) > REVIEW_MAX_DAYS) return "Atendimento de mais de " + REVIEW_MAX_DAYS + " dias atrás";
+      return null;
+    }
+    if (n.type === "inatividade") {
+      var lastDate = (n.meta && n.meta.lastDate) || "";
+      var back = DB.all("appointments").some(function (a) {
+        if (a.clientId !== n.clientId) return false;
+        if (a.status === "agendado" && a.date >= today) return true;
+        return a.status === "concluido" && lastDate && a.date > lastDate;
+      });
+      return back ? "Cliente já voltou ou tem horário marcado" : null;
+    }
+    if (n.type === "pagamento_admin") {
+      return (n.createdDate || "") < today ? "Resumo de outro dia" : null;
+    }
+    return null;
+  }
+
+  function phoneOk(phone) {
+    var d = digitsOnly(phone);
+    return d.length >= 10 && d.length <= 13;
+  }
+
+  // "pronta" (vale enviar agora) | "vencida" (já não vale) | "sem_telefone".
+  function readiness(n) {
+    if (!n || n.status !== "pendente") return { state: "outra", reason: null };
+    var r = recipientFor(n);
+    if (!r) return { state: "vencida", reason: "Destinatário removido" };
+    var stale = staleReason(n);
+    if (stale) return { state: "vencida", reason: stale };
+    if (!phoneOk(r.phone)) return { state: "sem_telefone", reason: "Sem telefone válido cadastrado" };
+    return { state: "pronta", reason: null };
+  }
+
+  var QUEUE_TYPE_ORDER = { lembrete: 1, confirmacao: 2, avaliacao: 3, inatividade: 4, pagamento_admin: 5 };
+  var GROUPABLE = { confirmacao: true, lembrete: true, avaliacao: true };
+
+  function joinList(arr) {
+    if (arr.length <= 1) return arr.join("");
+    return arr.slice(0, -1).join(", ") + " e " + arr[arr.length - 1];
+  }
+
+  // Mensagem única para várias notificações do mesmo cliente/tipo/data.
+  function groupMessage(notifs) {
+    if (notifs.length === 1) return messageFor(notifs[0]);
+    var type = notifs[0].type;
+    var ctxs = notifs.map(function (n) {
+      var appt = n.appointmentId ? DB.get("appointments", n.appointmentId) : null;
+      return { c: contextFor(n), time: appt ? appt.time || "" : "" };
+    }).sort(function (a, b) { return a.time.localeCompare(b.time); });
+    var first = ctxs[0].c;
+    function line(x) {
+      return "• " + (x.time ? x.time + " — " : "") + (x.c.serviceName || "atendimento") + (x.c.employeeName ? " com " + x.c.employeeName : "");
+    }
+    if (type === "confirmacao") {
+      return "Olá, " + first.clientFirstName + "! Seus agendamentos na Guitart & Co. estão confirmados para " + first.dateLabel + ":\n" +
+        ctxs.map(line).join("\n") + "\nQualquer imprevisto, é só chamar por aqui. Até lá!";
+    }
+    if (type === "lembrete") {
+      return "Oi, " + first.clientFirstName + "! Passando para lembrar dos seus horários amanhã (" + first.dateLabel + ") na Guitart & Co.:\n" +
+        ctxs.map(line).join("\n") + "\nVocê confirma presença?";
+    }
+    // avaliacao
+    var services = [], emps = [];
+    ctxs.forEach(function (x) {
+      if (x.c.serviceName && services.indexOf(x.c.serviceName) === -1) services.push(x.c.serviceName);
+      if (x.c.employeeName && emps.indexOf(x.c.employeeName) === -1) emps.push(x.c.employeeName);
+    });
+    return "Oi, " + first.clientFirstName + "! Passou pela Guitart & Co. " + first.whenLabel + " para " + (joinList(services) || "seu atendimento") +
+      (emps.length ? " com " + joinList(emps) : "") + " — esperamos que tenha gostado! Podemos contar com uma nota de 0 a 10 " +
+      "e, se quiser, um comentário rápido sobre o atendimento? Isso nos ajuda muito a melhorar. Obrigado 🙏";
+  }
+
+  // Fila de envio: recebe notificações (pendentes) e devolve grupos prontos
+  // para enviar — 1 grupo = 1 mensagem para 1 destinatário. Só entram as
+  // "prontas" (readiness). Várias notificações do mesmo cliente + tipo + data
+  // do atendimento viram UMA mensagem (o cliente não recebe 3 confirmações
+  // seguidas por 3 serviços da mesma visita).
+  function buildQueue(notifs) {
+    var groups = [], byKey = {};
+    notifs.forEach(function (n) {
+      if (readiness(n).state !== "pronta") return;
+      var appt = n.appointmentId ? DB.get("appointments", n.appointmentId) : null;
+      var key = GROUPABLE[n.type] && appt && n.clientId
+        ? n.type + "|" + n.clientId + "|" + appt.date
+        : "single|" + n.id;
+      var g = byKey[key];
+      if (!g) {
+        g = byKey[key] = { key: key, type: n.type, notifs: [], sortDate: appt ? appt.date : (n.createdDate || ""), sortTime: appt ? appt.time || "" : "" };
+        groups.push(g);
+      }
+      g.notifs.push(n);
+    });
+    groups.forEach(function (g) {
+      g.ids = g.notifs.map(function (n) { return n.id; });
+      g.recipient = recipientFor(g.notifs[0]);
+      g.message = groupMessage(g.notifs);
+      g.link = g.recipient ? waLink(g.recipient.phone, g.message) : null;
+    });
+    groups.sort(function (a, b) {
+      return (QUEUE_TYPE_ORDER[a.type] || 9) - (QUEUE_TYPE_ORDER[b.type] || 9) ||
+        a.sortDate.localeCompare(b.sortDate) || a.sortTime.localeCompare(b.sortTime);
+    });
+    return groups;
+  }
+
+  // Resumo para o painel "Pronto para enviar": quantas mensagens (grupos)
+  // por tipo, quantas notificações vencidas e sem telefone.
+  function summary(notifs) {
+    var pend = notifs.filter(function (n) { return n.status === "pendente"; });
+    var out = { pending: pend.length, ready: 0, readyByType: {}, stale: 0, staleIds: [], noPhone: 0 };
+    var ready = [];
+    pend.forEach(function (n) {
+      var r = readiness(n);
+      if (r.state === "vencida") { out.stale++; out.staleIds.push(n.id); }
+      else if (r.state === "sem_telefone") out.noPhone++;
+      else ready.push(n);
+    });
+    buildQueue(ready).forEach(function (g) {
+      out.ready++;
+      out.readyByType[g.type] = (out.readyByType[g.type] || 0) + 1;
+    });
+    return out;
+  }
+
+  // Marca várias notificações como enviadas (mesma mensagem agrupada).
+  function markSentGroup(ids) {
+    ids.forEach(function (id) { markSent(id); });
+  }
+
   global.Notificacoes = {
     TYPE_LABELS: TYPE_LABELS,
     waLink: waLink,
@@ -341,6 +517,13 @@
     linkFor: linkFor,
     recipientFor: recipientFor,
     markSent: markSent,
-    dismiss: dismiss
+    markSentGroup: markSentGroup,
+    dismiss: dismiss,
+    staleReason: staleReason,
+    readiness: readiness,
+    phoneOk: phoneOk,
+    buildQueue: buildQueue,
+    groupMessage: groupMessage,
+    summary: summary
   };
 })(window);
