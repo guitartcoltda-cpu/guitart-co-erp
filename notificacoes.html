@@ -45,7 +45,7 @@
 <script src="assets/js/pwa.js" defer></script>
 <link rel="stylesheet" href="assets/css/style.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
-<script>window.PAGE_META = { title: "Notificações WhatsApp", subtitle: "Confirmações, lembretes e alertas de clientes ausentes — envio manual" };</script>
+<script>window.PAGE_META = { title: "Notificações WhatsApp", subtitle: "Confirmações, lembretes e alertas de clientes ausentes — envio guiado" };</script>
 <style>
   .nt-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--border-color); }
   .nt-row:last-child { border-bottom: none; }
@@ -61,6 +61,25 @@
   .nt-bulkbar { display: flex; align-items: center; gap: 14px; padding: 10px 20px; background: var(--gray-50); border-bottom: 1px solid var(--border-color); font-size: 12.5px; flex-wrap: wrap; }
   .nt-select-cell { flex-shrink: 0; padding-top: 2px; }
   .nt-detail-msg { background: var(--gray-50); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 14px; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; }
+  /* Painel "Pronto para enviar agora" + Envio guiado (30/11/2026) */
+  .nt-ready { margin-bottom: 16px; }
+  .nt-ready-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .nt-ready-types { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .nt-ready-notes { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .nt-ready-notes .nt-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .nt-row.nt-row-stale .nt-row-main { opacity: .62; }
+  .nt-stale-reason { font-size: 11.5px; color: #b7791f; }
+  .nt-guided-overlay { position: fixed; inset: 0; z-index: 250; background: rgba(10,14,24,.62); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .nt-guided-box { background: var(--bg-card, #fff); color: inherit; width: 100%; max-width: 560px; max-height: 94vh; overflow: auto; border-radius: var(--radius-lg); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+  .nt-guided-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--border-color); }
+  .nt-guided-body { padding: 18px 20px; }
+  .nt-guided-foot { display: flex; gap: 8px; flex-wrap: wrap; padding: 14px 20px; border-top: 1px solid var(--border-color); align-items: center; }
+  .nt-guided-foot .btn-lg { flex: 1 1 100%; justify-content: center; padding: 14px 18px; font-size: 15px; }
+  .nt-progress { height: 6px; background: var(--gray-100); border-radius: 999px; overflow: hidden; margin-top: 6px; }
+  .nt-progress > div { height: 100%; background: #1baf7a; transition: width .25s; }
+  @keyframes nt-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(27,175,122,.55); } 50% { box-shadow: 0 0 0 8px rgba(27,175,122,0); } }
+  .nt-pulse { animation: nt-pulse 1.4s infinite; }
+  @media (max-width: 640px) { .nt-guided-overlay { align-items: flex-end; padding: 0; } .nt-guided-box { max-width: 100%; border-radius: var(--radius-lg) var(--radius-lg) 0 0; } }
 </style>
 </head>
 <body data-page="notificacoes">
@@ -85,12 +104,17 @@
 
         <div class="kpi-grid" id="nt-kpis" style="margin-bottom:16px;"></div>
 
+        <div class="card nt-ready" id="nt-ready"><div class="card-body" id="nt-ready-body"></div></div>
+
         <div class="filters-bar">
           <div class="form-field"><label>De</label><input type="date" id="nt-date-start"></div>
           <div class="form-field"><label>Até</label><input type="date" id="nt-date-end"></div>
           <div class="form-field"><label>Situação</label>
             <select id="nt-status">
-              <option value="pendente">Pendentes</option>
+              <option value="pronta">Prontas para enviar</option>
+              <option value="vencida">Vencidas (já não vale enviar)</option>
+              <option value="sem_telefone">Sem telefone válido</option>
+              <option value="pendente">Todas as pendentes</option>
               <option value="enviada">Enviadas</option>
               <option value="cancelada">Dispensadas</option>
               <option value="">Todas</option>
@@ -111,7 +135,7 @@
           </div>
           <div class="nt-bulkbar" id="nt-bulkbar" style="display:none;">
             <label class="flex items-center gap-8"><input type="checkbox" id="nt-select-all"> <span id="nt-select-count">0 selecionado(s)</span></label>
-            <button class="btn btn-sm btn-primary" id="nt-bulk-open"><i class="fa-solid fa-paper-plane"></i> Abrir WhatsApp dos selecionados</button>
+            <button class="btn btn-sm btn-primary" id="nt-bulk-open"><i class="fa-solid fa-paper-plane"></i> Enviar selecionados (guiado)</button>
             <button class="btn btn-sm btn-ghost" id="nt-bulk-dismiss">Dispensar selecionados</button>
           </div>
           <div class="card-body" id="nt-list"></div>
