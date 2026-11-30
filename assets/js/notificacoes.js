@@ -426,6 +426,12 @@
     function line(x) {
       return "• " + (x.time ? x.time + " — " : "") + (x.c.serviceName || "atendimento") + (x.c.employeeName ? " com " + x.c.employeeName : "");
     }
+    // Linhas idênticas (mesmo horário, serviço e profissional) aparecem uma vez
+    // só — acontece quando o mesmo atendimento foi lançado mais de uma vez.
+    var seenLines = {}, uniq = [];
+    ctxs.forEach(function (x) { var l = line(x); if (!seenLines[l]) { seenLines[l] = true; uniq.push(x); } });
+    if (uniq.length === 1 && type !== "avaliacao") return messageFor(notifs[0]);
+    ctxs = uniq;
     if (type === "confirmacao") {
       return "Olá, " + first.clientFirstName + "! Seus agendamentos na Guitart & Co. estão confirmados para " + first.dateLabel + ":\n" +
         ctxs.map(line).join("\n") + "\nQualquer imprevisto, é só chamar por aqui. Até lá!";
