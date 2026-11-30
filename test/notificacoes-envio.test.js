@@ -108,6 +108,19 @@ const st = id => store.notifications.find(n => n.id === id).status;
   const gLem = groups.find(g => g.type === "lembrete");
   ok(/amanhã \(01\/12\/2026\)/.test(gLem.message), "lembrete: amanhã + data");
   ok(N.messageFor(w.DB.get("notifications", "n1")).indexOf("Olá, Ana!") === 0, "mensagem individual segue igual");
+  // atendimento lançado 3x igual (mesmo horário/serviço/profissional): vira mensagem simples, sem linhas repetidas
+  ["a8", "a9", "a10"].forEach((id, i) => {
+    store.appointments.push({ id, clientId: "c4", date: "2026-12-03", time: "10:30", status: "agendado", serviceId: "s1", employeeId: "e1" });
+    store.notifications.push({ id: "d" + i, type: "confirmacao", refId: id, clientId: "c4", appointmentId: id, status: "pendente", createdDate: "2026-11-30", meta: null });
+  });
+  const gDup = N.buildQueue(store.notifications.filter(n => /^d\d$/.test(n.id)))[0];
+  ok(gDup.ids.length === 3 && gDup.message === N.messageFor(w.DB.get("notifications", "d0")) && (gDup.message.match(/10:30/g) || []).length === 1, "3 lançamentos idênticos: mensagem única sem repetição: " + gDup.message);
+  store.appointments.push({ id: "a11", clientId: "c4", date: "2026-12-03", time: "15:00", status: "agendado", serviceId: "s2", employeeId: "e2" });
+  store.notifications.push({ id: "d3", type: "confirmacao", refId: "a11", clientId: "c4", appointmentId: "a11", status: "pendente", createdDate: "2026-11-30", meta: null });
+  const gMix = N.buildQueue(store.notifications.filter(n => /^d\d$/.test(n.id)))[0];
+  ok((gMix.message.match(/•/g) || []).length === 2 && /15:00 — Escova com João/.test(gMix.message), "idênticas + 1 diferente: 2 linhas: " + gMix.message);
+  store.notifications = store.notifications.filter(n => !/^d\d$/.test(n.id));
+  store.appointments = store.appointments.filter(a => !["a8", "a9", "a10", "a11"].includes(a.id));
   const sm = N.summary(store.notifications);
   ok(sm.pending === 10 && sm.ready === 4 && sm.stale === 4 && sm.noPhone === 1, "resumo: " + JSON.stringify(sm));
 
