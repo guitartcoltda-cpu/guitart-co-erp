@@ -105,6 +105,16 @@ const st = id => store.notifications.find(n => n.id === id).status;
   ok(gConf.link && gConf.link.indexOf("https://wa.me/5511999990001?text=") === 0, "link wa.me com DDI 55");
   const gAv = groups.find(g => g.type === "avaliacao");
   ok(/ontem/.test(gAv.message) && !/hoje/.test(gAv.message), "avaliação de ontem fala 'ontem': " + gAv.message);
+  // avaliação no Google (01/12/2026): link padrão, limpo, e trocável em Configurações
+  ok(gAv.message.indexOf("👉 " + N.DEFAULT_GOOGLE_REVIEW_URL) >= 0 && /avaliação no \*Google\*/.test(gAv.message), "avaliação leva o link do Google: " + gAv.message);
+  ok(!/rlz=|gs_lcrp|sourceid/.test(gAv.message), "link sem parâmetros de rastreio");
+  ok(/^Oi, Carla! ✨\nObrigado por ter vindo à Guitart & Co\. ontem para Corte com Marina\./.test(gAv.message), "abertura da avaliação: " + gAv.message.split("\n")[1]);
+  w.DB.getSettings = () => ({ googleReviewUrl: "https://g.page/r/ABC123/review" });
+  ok(N.buildQueue(pend()).find(g => g.type === "avaliacao").message.indexOf("👉 https://g.page/r/ABC123/review") >= 0, "link configurado substitui o padrão");
+  w.DB.getSettings = () => ({ googleReviewUrl: "javascript:alert(1)" });
+  ok(N.googleReviewUrl() === N.DEFAULT_GOOGLE_REVIEW_URL, "link inválido em settings: usa o padrão");
+  delete w.DB.getSettings;
+  ok(decodeURIComponent(gAv.link.split("?text=")[1]) === gAv.message, "wa.me leva a mensagem inteira (emojis, quebras e link)");
   const gLem = groups.find(g => g.type === "lembrete");
   ok(/amanhã \(01\/12\/2026\)/.test(gLem.message), "lembrete: amanhã + data");
   ok(N.messageFor(w.DB.get("notifications", "n1")).indexOf("Olá, Ana!") === 0, "mensagem individual segue igual");
