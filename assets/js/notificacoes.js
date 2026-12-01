@@ -51,6 +51,29 @@
     return "https://wa.me/" + digits + "?text=" + encodeURIComponent(message || "");
   }
 
+  // Avaliação no Google (01/12/2026, pedido do João): é a avaliação que mais
+  // importa para o salão, então o pedido de avaliação leva o link direto. O
+  // link pode ser trocado em Configurações → Dados da Empresa
+  // (settings.googleReviewUrl) — ex.: o link curto "g.page/r/.../review" do
+  // Perfil da Empresa no Google, que já abre a caixa de estrelas. Sem link
+  // configurado, usa a busca de avaliações do salão (sem os parâmetros de
+  // rastreio do navegador, que só deixavam o link enorme).
+  var DEFAULT_GOOGLE_REVIEW_URL = "https://www.google.com/search?q=avalia%C3%A7%C3%B5es+sobre+guitart+%26+co.+guaruj%C3%A1#ebo=1";
+  function googleReviewUrl() {
+    var st = null;
+    try { st = DB.getSettings ? DB.getSettings() : null; } catch (e) { st = null; }
+    var u = st && String(st.googleReviewUrl || "").trim();
+    return u && /^https:\/\/\S+$/i.test(u) ? u : DEFAULT_GOOGLE_REVIEW_URL;
+  }
+  function reviewMessage(clientFirstName, whenLabel, servicesLabel, employeesLabel) {
+    return "Oi, " + clientFirstName + "! ✨\n" +
+      "Obrigado por ter vindo à Guitart & Co. " + (whenLabel || "hoje") + " para " + (servicesLabel || "seu atendimento") +
+      (employeesLabel ? " com " + employeesLabel : "") + ". Esperamos que tenha amado o resultado!\n\n" +
+      "Sua opinião faz toda a diferença pra gente. Pode deixar sua avaliação no *Google*? Leva menos de 1 minuto ⭐⭐⭐⭐⭐\n" +
+      "👉 " + googleReviewUrl() + "\n\n" +
+      "Muito obrigado pelo carinho! 💛";
+  }
+
   var TEMPLATES = {
     confirmacao: function (ctx) {
       return "Olá, " + ctx.clientFirstName + "! Seu agendamento na Guitart & Co. está confirmado para " +
@@ -71,9 +94,7 @@
         " dias desde sua última visita). Que tal marcar um novo horário? Estamos com a agenda aberta esperando por você!";
     },
     avaliacao: function (ctx) {
-      return "Oi, " + ctx.clientFirstName + "! Passou pela Guitart & Co. " + (ctx.whenLabel || "hoje") + " para " + (ctx.serviceName || "seu atendimento") +
-        (ctx.employeeName ? " com " + ctx.employeeName : "") + " — esperamos que tenha gostado! Podemos contar com uma nota de 0 a 10 " +
-        "e, se quiser, um comentário rápido sobre o atendimento? Isso nos ajuda muito a melhorar. Obrigado 🙏";
+      return reviewMessage(ctx.clientFirstName, ctx.whenLabel, ctx.serviceName, ctx.employeeName);
     },
     pagamento_admin: function (ctx) {
       return "*Pagamentos de hoje (" + ctx.dateLabel + ")*\n" +
@@ -505,9 +526,7 @@
       if (x.c.serviceName && services.indexOf(x.c.serviceName) === -1) services.push(x.c.serviceName);
       if (x.c.employeeName && emps.indexOf(x.c.employeeName) === -1) emps.push(x.c.employeeName);
     });
-    return "Oi, " + first.clientFirstName + "! Passou pela Guitart & Co. " + first.whenLabel + " para " + (joinList(services) || "seu atendimento") +
-      (emps.length ? " com " + joinList(emps) : "") + " — esperamos que tenha gostado! Podemos contar com uma nota de 0 a 10 " +
-      "e, se quiser, um comentário rápido sobre o atendimento? Isso nos ajuda muito a melhorar. Obrigado 🙏";
+    return reviewMessage(first.clientFirstName, first.whenLabel, joinList(services), joinList(emps));
   }
 
   // Fila de envio: recebe notificações (pendentes) e devolve grupos prontos
@@ -587,6 +606,8 @@
     prepareDelete: prepareDelete,
     removeNotification: removeNotification,
     blockedByReset: blockedByReset,
+    googleReviewUrl: googleReviewUrl,
+    DEFAULT_GOOGLE_REVIEW_URL: DEFAULT_GOOGLE_REVIEW_URL,
     staleReason: staleReason,
     readiness: readiness,
     phoneOk: phoneOk,

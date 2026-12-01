@@ -71,11 +71,24 @@
     Utils.qs("#btn-new-group").addEventListener("click", function () { openGroupModal(null); });
 
     Utils.qs("#cfg-company").value = (DB.getSettings() || {}).companyName || "";
+    // Link de avaliação no Google (01/12/2026) — usado no pedido de avaliação
+    // por WhatsApp (ver googleReviewUrl em notificacoes.js). Defensivo: se o
+    // HTML em cache ainda não tiver o campo, salva só o nome como antes.
+    var reviewInput = Utils.qs("#cfg-google-review");
+    if (reviewInput) reviewInput.value = (DB.getSettings() || {}).googleReviewUrl || "";
     Utils.qs("#btn-save-company").addEventListener("click", function () {
       var name = Utils.qs("#cfg-company").value.trim();
-      DB.updateSettings({ companyName: name });
+      var patch = { companyName: name };
+      if (reviewInput) {
+        var url = reviewInput.value.trim();
+        if (url && !/^https:\/\/\S+$/i.test(url)) { Toast.show("O link de avaliação precisa começar com https:// e não pode ter espaços", "danger"); return; }
+        var prevUrl = (DB.getSettings() || {}).googleReviewUrl || "";
+        patch.googleReviewUrl = url;
+        if (url !== prevUrl) DB.log("Configurações", url ? "Alterou o link de avaliação no Google" : "Removeu o link de avaliação no Google (volta ao padrão)");
+      }
+      DB.updateSettings(patch);
       DB.log("Configurações", "Atualizou o nome da empresa para \"" + name + "\"");
-      Toast.show("Nome da empresa atualizado", "success");
+      Toast.show("Dados da empresa atualizados", "success");
     });
 
     Utils.qs("#btn-export-json").addEventListener("click", function () {
