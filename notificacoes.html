@@ -79,6 +79,10 @@
   .nt-progress > div { height: 100%; background: #1baf7a; transition: width .25s; }
   @keyframes nt-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(27,175,122,.55); } 50% { box-shadow: 0 0 0 8px rgba(27,175,122,0); } }
   .nt-pulse { animation: nt-pulse 1.4s infinite; }
+  /* Quadros clicáveis + exclusão em lote (01/12/2026) */
+  #nt-kpis .kpi-card.nt-kpi-active { box-shadow: 0 0 0 2px #1f3a5f, var(--shadow-glow); }
+  .nt-more { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 0 4px; }
+  .nt-del-progress { font-weight: 600; color: #c23b3b; }
   @media (max-width: 640px) { .nt-guided-overlay { align-items: flex-end; padding: 0; } .nt-guided-box { max-width: 100%; border-radius: var(--radius-lg) var(--radius-lg) 0 0; } }
 </style>
 </head>
@@ -123,8 +127,8 @@
           <button class="btn btn-ghost btn-sm" id="btn-clear-nt-filters">Limpar filtros</button>
         </div>
 
-        <div class="card">
-          <div class="card-header"><div><h3>Notificações</h3><div class="card-header-sub">Confirmações de agendamento, lembretes de véspera e alertas de clientes ausentes</div></div></div>
+        <div class="card" id="nt-list-card">
+          <div class="card-header"><div><h3>Notificações</h3><div class="card-header-sub">Confirmações de agendamento, lembretes de véspera e alertas de clientes ausentes</div></div><div class="small text-muted" id="nt-list-count"></div></div>
           <div class="tabs" id="nt-tabs" style="padding:0 20px;">
             <button type="button" class="tab-btn active" data-type="">Todos</button>
             <button type="button" class="tab-btn" data-type="confirmacao">Confirmação de Agendamento</button>
@@ -137,6 +141,8 @@
             <label class="flex items-center gap-8"><input type="checkbox" id="nt-select-all"> <span id="nt-select-count">0 selecionado(s)</span></label>
             <button class="btn btn-sm btn-primary" id="nt-bulk-open"><i class="fa-solid fa-paper-plane"></i> Enviar selecionados (guiado)</button>
             <button class="btn btn-sm btn-ghost" id="nt-bulk-dismiss">Dispensar selecionados</button>
+            <button class="btn btn-sm btn-ghost text-danger" id="nt-bulk-delete" style="display:none;"><i class="fa-solid fa-trash"></i> Excluir selecionados</button>
+            <span class="nt-del-progress" id="nt-del-progress" style="display:none;"></span>
           </div>
           <div class="card-body" id="nt-list"></div>
         </div>
