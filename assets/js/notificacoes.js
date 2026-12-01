@@ -85,12 +85,67 @@
     return !!DB.findOne("notifications", function (n) { return n.type === type && n.refId === refId; });
   }
 
+  // ---------------- Limpeza (01/12/2026) ----------------
+  // Pedido do João: poder EXCLUIR notificações (não só dispensar), para não
+  // deixar milhares de linhas sem valor no banco. Só que a geração automática
+  // é idempotente pela EXISTÊNCIA da notificação (hasNotification acima):
+  // apagar uma faria os robôs a criarem de novo (o "cliente ausente" voltaria
+  // em minutos). Por isso a exclusão grava em settings.notifResetAt a
+  // data/hora da limpeza, e NADA cujo evento de origem seja anterior a ela é
+  // gerado de novo:
+  //   confirmação → agendamento criado antes da limpeza;
+  //   avaliação   → atendimento de um dia anterior ao da limpeza;
+  //   lembrete    → agendamento antigo cujo lembrete já tinha "saído" (17h da
+  //                 véspera) antes da limpeza;
+  //   ausente     → cliente que já tinha passado da data prevista de retorno.
+  // Tudo o que acontecer depois da limpeza segue gerando normalmente.
+  function resetAt() {
+    var s = DB.getSettings ? DB.getSettings() : null;
+    return (s && s.notifResetAt) || "";
+  }
+  function localISODate(d) {
+    function p2(n) { return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate());
+  }
+  function resetDate() { var r = resetAt(); return r ? localISODate(new Date(r)) : ""; }
+  // Momento em que o lembrete de um agendamento "sai": 17h da véspera (hora local).
+  function reminderMomentISO(apptDate) {
+    var d = new Date(apptDate + "T00:00:00");
+    d.setDate(d.getDate() - 1);
+    d.setHours(REMINDER_HOUR, 0, 0, 0);
+    return d.toISOString();
+  }
+  function blockedByReset(type, a, dueDate) {
+    var r = resetAt();
+    if (!r) return false;
+    if (type === "confirmacao") return !!(a && a.createdAt && a.createdAt < r);
+    if (type === "avaliacao") return !!(a && a.date && a.date < resetDate());
+    if (type === "lembrete") return !!(a && (!a.createdAt || a.createdAt < r) && reminderMomentISO(a.date) <= r);
+    if (type === "inatividade") return !!(dueDate && dueDate < resetDate());
+    return false;
+  }
+
+  // Exclui de vez (do banco) as notificações indicadas — ver "Limpeza" acima.
+  // Antes de marcar a limpeza, roda a geração automática uma vez: assim tudo o
+  // que já devia existir agora (ex.: lembretes das 17h) é criado ANTES da marca
+  // e não se perde; só o que a pessoa escolheu é apagado. Devolve a função
+  // que apaga um id (a tela chama aos poucos, para não sobrecarregar o banco).
+  function prepareDelete() {
+    try { syncAll(); } catch (e) { /* geração falhou: segue com a limpeza mesmo assim */ }
+    var now = new Date().toISOString();
+    if (DB.mergeSettingsField) DB.mergeSettingsField("notifResetAt", function (cur) { return cur && cur > now ? cur : now; });
+  }
+  function removeNotification(id) {
+    return DB.remove("notifications", id);
+  }
+
   // Chamado pela Agenda logo após criar um agendamento novo (status
   // "agendado") — enfileira a notificação de confirmação para aquele
   // atendimento específico (idempotente: 1 por agendamento).
   function queueBookingConfirmation(appt) {
     if (!appt || appt.status !== "agendado") return null;
     if (hasNotification("confirmacao", appt.id)) return null;
+    if (blockedByReset("confirmacao", appt)) return null;
     var client = DB.get("clients", appt.clientId);
     if (!client) return null;
     return DB.insert("notifications", {
@@ -106,6 +161,7 @@
   function queueReviewRequest(appt) {
     if (!appt || appt.status !== "concluido") return null;
     if (hasNotification("avaliacao", appt.id)) return null;
+    if (blockedByReset("avaliacao", appt)) return null;
     var client = DB.get("clients", appt.clientId);
     if (!client) return null;
     return DB.insert("notifications", {
@@ -149,6 +205,7 @@
     var created = 0;
     DB.all("appointments").filter(function (a) { return a.status === "agendado" && a.date === tomorrow; }).forEach(function (a) {
       if (hasNotification("lembrete", a.id)) return;
+      if (blockedByReset("lembrete", a)) return;
       var client = DB.get("clients", a.clientId);
       if (!client) return;
       DB.insert("notifications", {
@@ -223,6 +280,7 @@
         var service = servicesById[due.serviceId];
         var refId = c.id + "_" + due.serviceId + "_" + due.lastDate;
         if (existingInativRefIds[refId]) return;
+        if (blockedByReset("inatividade", null, due.expectedNext)) return;
         DB.insert("notifications", {
           type: "inatividade", refId: refId, clientId: c.id, appointmentId: null,
           status: "pendente", createdDate: today,
@@ -238,6 +296,7 @@
       if (daysSince < INACTIVE_THRESHOLD_DAYS) return;
       var refId2 = c.id + "_" + lastDate;
       if (existingInativRefIds[refId2]) return;
+      if (blockedByReset("inatividade", null, Utils.addDays(lastDate, INACTIVE_THRESHOLD_DAYS))) return;
       DB.insert("notifications", {
         type: "inatividade", refId: refId2, clientId: c.id, appointmentId: null,
         status: "pendente", createdDate: today, meta: { daysSince: daysSince, lastDate: lastDate, rule: "fixo" }
@@ -525,6 +584,9 @@
     markSent: markSent,
     markSentGroup: markSentGroup,
     dismiss: dismiss,
+    prepareDelete: prepareDelete,
+    removeNotification: removeNotification,
+    blockedByReset: blockedByReset,
     staleReason: staleReason,
     readiness: readiness,
     phoneOk: phoneOk,

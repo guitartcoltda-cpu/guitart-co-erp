@@ -9,7 +9,38 @@
   // preencher De/Até é uma escolha explícita de quem estiver usando a
   // tela, não algo que já vem escondendo notificações pendentes sozinho.
   var filters = { type: "", status: "pronta", dateStart: "", dateEnd: "" };
-  var selected = {}; // id -> true, only tracks pending items currently checked
+  var selected = {}; // id -> true (itens marcados na lista visível pelo filtro)
+  var LIST_STEP = 200; // linhas desenhadas por vez (a lista pode ter milhares)
+  var listLimit = LIST_STEP;
+  var deleting = null; // { total, done } enquanto a exclusão em lotes roda
+
+  // Quadros do topo clicáveis (01/12/2026): cada um aplica o filtro
+  // correspondente na lista — status + tipo.
+  var KPI_FILTERS = {
+    pendentes: { status: "pendente", type: "" },
+    confirmacao: { status: "pendente", type: "confirmacao" },
+    lembrete: { status: "pendente", type: "lembrete" },
+    inatividade: { status: "pendente", type: "inatividade" },
+    avaliacao: { status: "pendente", type: "avaliacao" },
+    pagamento_admin: { status: "pendente", type: "pagamento_admin" },
+    enviadas: { status: "enviada", type: "" }
+  };
+
+  function isAdmin() {
+    var u = null;
+    try { u = window.CurrentUser && window.CurrentUser.get && window.CurrentUser.get(); } catch (e) { u = null; }
+    return !!(u && u.role === "Administrador");
+  }
+
+  function applyFilter(type, status) {
+    filters.type = type;
+    filters.status = status;
+    Utils.qs("#nt-status").value = status;
+    Utils.qsa(".tab-btn", Utils.qs("#nt-tabs")).forEach(function (b) { b.classList.toggle("active", (b.getAttribute("data-type") || "") === type); });
+    selected = {};
+    listLimit = LIST_STEP;
+    render();
+  }
 
   document.addEventListener("DOMContentLoaded", function () { DB.ready.then(function () { setTimeout(init, 0); }); });
 
@@ -38,15 +69,33 @@
         Utils.qsa(".tab-btn", Utils.qs("#nt-tabs")).forEach(function (b) { b.classList.remove("active"); });
         btn.classList.add("active");
         filters.type = btn.getAttribute("data-type");
+        selected = {};
+        listLimit = LIST_STEP;
         render();
       });
     });
 
-    Utils.qs("#nt-status").addEventListener("change", function (e) { filters.status = e.target.value; selected = {}; render(); });
+    Utils.qs("#nt-status").addEventListener("change", function (e) { filters.status = e.target.value; selected = {}; listLimit = LIST_STEP; render(); });
 
+    var kpis = Utils.qs("#nt-kpis");
+    function onKpi(e) {
+      var card = e.target.closest("[data-kpi]");
+      if (!card) return;
+      if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+      if (e.type === "keydown") e.preventDefault();
+      var f = KPI_FILTERS[card.getAttribute("data-kpi")];
+      if (!f) return;
+      applyFilter(f.type, f.status);
+      var listCard = Utils.qs("#nt-list-card");
+      if (listCard && listCard.scrollIntoView) listCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    kpis.addEventListener("click", onKpi);
+    kpis.addEventListener("keydown", onKpi);
+
+    // "Selecionar todos" marca TODOS os itens do filtro, inclusive os que
+    // ainda não foram desenhados na lista (ela mostra 200 por vez).
     Utils.qs("#nt-select-all").addEventListener("change", function (e) {
-      var pending = getItems().filter(function (n) { return n.status === "pendente"; });
-      if (e.target.checked) pending.forEach(function (n) { selected[n.id] = true; });
+      if (e.target.checked) getItems().forEach(function (n) { selected[n.id] = true; });
       else selected = {};
       render();
     });
@@ -67,18 +116,37 @@
     });
 
     Utils.qs("#nt-bulk-dismiss").addEventListener("click", function () {
-      var ids = Object.keys(selected);
-      if (!ids.length) return;
+      var ids = Object.keys(selected).filter(function (id) { var n = DB.get("notifications", id); return n && n.status === "pendente"; });
+      if (!ids.length) { Toast.show("Nenhuma pendente entre as selecionadas", "info"); return; }
       Modal.confirm({
         title: "Dispensar notificações selecionadas",
-        message: "Dispensar " + ids.length + " notificação(ões) selecionada(s) sem enviar?",
+        message: "Dispensar " + ids.length + " notificação(ões) pendente(s) sem enviar? Elas ficam em \"Dispensadas\" (nada é apagado). Para não sobrecarregar o servidor, isso é feito aos poucos.",
         danger: true,
-        onConfirm: function () {
-          ids.forEach(function (id) { Notificacoes.dismiss(id); });
-          selected = {};
-          Toast.show("Notificações dispensadas", "info");
-          render();
-        }
+        onConfirm: function () { selected = {}; dismissInChunks(ids); }
+      });
+    });
+
+    // Defensivo: se o navegador ainda tiver o HTML antigo em cache (sem o
+    // botão), a tela segue funcionando sem a exclusão.
+    var delBtnEl = Utils.qs("#nt-bulk-delete");
+    if (delBtnEl) delBtnEl.addEventListener("click", function () {
+      if (!isAdmin() || deleting) return;
+      var ids = Object.keys(selected).filter(function (id) { return !!DB.get("notifications", id); });
+      if (!ids.length) return;
+      var notifs = ids.map(function (id) { return DB.get("notifications", id); });
+      var ready = notifs.filter(function (n) { return n.status === "pendente" && Notificacoes.readiness(n).state === "pronta"; }).length;
+      var sent = notifs.filter(function (n) { return n.status === "enviada"; }).length;
+      var secs = Math.max(5, Math.ceil(ids.length / DEL_CHUNK * DEL_PAUSE_MS / 1000));
+      var msg = "Excluir definitivamente " + fmtInt(ids.length) + " notificação(ões)? Elas são apagadas do banco de dados e não podem ser recuperadas. Nenhuma mensagem é enviada." +
+        (ready ? " Atenção: " + fmtInt(ready) + " delas ainda estão prontas para enviar e não serão enviadas." : "") +
+        (sent ? " " + fmtInt(sent) + " são de mensagens já enviadas (o histórico delas também sai)." : "") +
+        " Os avisos excluídos não são gerados de novo pelo sistema. A exclusão é feita aos poucos para não sobrecarregar o servidor (cerca de " + fmtDuration(secs) + "): mantenha esta tela aberta até terminar.";
+      Modal.confirm({
+        title: "Excluir notificações",
+        message: msg,
+        confirmLabel: "Excluir " + fmtInt(ids.length),
+        danger: true,
+        onConfirm: function () { selected = {}; deleteInChunks(ids); }
       });
     });
 
@@ -108,33 +176,39 @@
     var all = DB.all("notifications");
     var pendentes = all.filter(function (n) { return n.status === "pendente"; });
     document.getElementById("nt-kpis").innerHTML = [
-      kpi("Pendentes", String(pendentes.length), "fa-clock", "#b7791f", "#fdf2df"),
-      kpi("Confirmações", String(pendentes.filter(function (n) { return n.type === "confirmacao"; }).length), "fa-calendar-check", "#0eb8d9", "#dbf7fc"),
-      kpi("Lembretes de Véspera", String(pendentes.filter(function (n) { return n.type === "lembrete"; }).length), "fa-bell", "#b7791f", "#fdf2df"),
-      kpi("Clientes Ausentes", String(pendentes.filter(function (n) { return n.type === "inatividade"; }).length), "fa-user-clock", "#c23b3b", "#fbe6e6"),
-      kpi("Pedidos de Avaliação", String(pendentes.filter(function (n) { return n.type === "avaliacao"; }).length), "fa-star", "#6d5efc", "#ece9ff"),
-      kpi("Pagamentos do Dia", String(pendentes.filter(function (n) { return n.type === "pagamento_admin"; }).length), "fa-sack-dollar", "#1baf7a", "#e2f5ec"),
-      kpi("Já Enviadas", String(all.filter(function (n) { return n.status === "enviada"; }).length), "fa-circle-check", "#1baf7a", "#e2f5ec")
+      kpi("Pendentes", String(pendentes.length), "fa-clock", "#b7791f", "#fdf2df", "pendentes"),
+      kpi("Confirmações", String(pendentes.filter(function (n) { return n.type === "confirmacao"; }).length), "fa-calendar-check", "#0eb8d9", "#dbf7fc", "confirmacao"),
+      kpi("Lembretes de Véspera", String(pendentes.filter(function (n) { return n.type === "lembrete"; }).length), "fa-bell", "#b7791f", "#fdf2df", "lembrete"),
+      kpi("Clientes Ausentes", String(pendentes.filter(function (n) { return n.type === "inatividade"; }).length), "fa-user-clock", "#c23b3b", "#fbe6e6", "inatividade"),
+      kpi("Pedidos de Avaliação", String(pendentes.filter(function (n) { return n.type === "avaliacao"; }).length), "fa-star", "#6d5efc", "#ece9ff", "avaliacao"),
+      kpi("Pagamentos do Dia", String(pendentes.filter(function (n) { return n.type === "pagamento_admin"; }).length), "fa-sack-dollar", "#1baf7a", "#e2f5ec", "pagamento_admin"),
+      kpi("Já Enviadas", String(all.filter(function (n) { return n.status === "enviada"; }).length), "fa-circle-check", "#1baf7a", "#e2f5ec", "enviadas")
     ].join("");
 
     renderReadyPanel(all);
 
     var items = getItems();
     var listEl = document.getElementById("nt-list");
+    var countEl = document.getElementById("nt-list-count");
+    if (countEl) countEl.textContent = items.length ? fmtInt(items.length) + " no filtro atual" : "";
     if (!items.length) {
+      selected = {};
+      renderBulkBar(items);
       listEl.innerHTML = '<div class="empty-state"><div class="es-icon"><i class="fa-regular fa-comment-dots"></i></div>' +
         '<h4>Nenhuma notificação encontrada</h4><p>Ajuste os filtros ou aguarde novos agendamentos/alertas serem gerados.</p></div>';
       return;
     }
 
-    // Só faz sentido selecionar itens pendentes (enviadas/dispensadas não
-    // têm ação em lote) — descarta seleção de qualquer id que não esteja
-    // mais na lista de pendentes visível (ex.: filtro mudou).
-    var pendingIds = {};
-    items.forEach(function (n) { if (n.status === "pendente") pendingIds[n.id] = true; });
-    Object.keys(selected).forEach(function (id) { if (!pendingIds[id]) delete selected[id]; });
+    // Descarta seleção de qualquer id que não esteja mais no filtro atual
+    // (ex.: filtro mudou, item foi enviado/excluído).
+    var inFilter = {};
+    items.forEach(function (n) { inFilter[n.id] = true; });
+    Object.keys(selected).forEach(function (id) { if (!inFilter[id]) delete selected[id]; });
 
-    listEl.innerHTML = items.map(function (n) {
+    // Desenha no máximo `listLimit` linhas (a lista pode ter milhares, e
+    // desenhar tudo deixaria a tela lenta); "Mostrar mais" amplia.
+    var shown = items.slice(0, listLimit);
+    listEl.innerHTML = shown.map(function (n) {
       var recipient = Notificacoes.recipientFor(n);
       var message = Notificacoes.messageFor(n);
       var link = Notificacoes.linkFor(n);
@@ -154,9 +228,7 @@
         }
         actions += '<button class="btn btn-sm btn-ghost" data-dismiss="' + n.id + '" title="Dispensar sem enviar">Dispensar</button>';
       }
-      var checkboxHtml = n.status === "pendente"
-        ? '<div class="nt-select-cell"><input type="checkbox" class="nt-select" data-select="' + n.id + '"' + (selected[n.id] ? " checked" : "") + '></div>'
-        : '<div class="nt-select-cell"></div>';
+      var checkboxHtml = '<div class="nt-select-cell"><input type="checkbox" class="nt-select" data-select="' + n.id + '"' + (selected[n.id] ? " checked" : "") + '></div>';
       return '<div class="nt-row' + (rd.state === "vencida" ? " nt-row-stale" : "") + '">' +
         '<div class="nt-row-main">' +
           checkboxHtml +
@@ -173,7 +245,12 @@
           '<div class="nt-actions">' + actions + '</div>' +
         '</div>' +
         '</div>';
-    }).join("");
+    }).join("") +
+      (items.length > shown.length
+        ? '<div class="nt-more"><span class="small text-muted">Mostrando ' + fmtInt(shown.length) + ' de ' + fmtInt(items.length) + '.</span> <button type="button" class="btn btn-sm btn-ghost" id="nt-show-more">Mostrar mais ' + Math.min(LIST_STEP, items.length - shown.length) + '</button></div>'
+        : '');
+    var moreBtn = document.getElementById("nt-show-more");
+    if (moreBtn) moreBtn.addEventListener("click", function () { listLimit += LIST_STEP; render(); });
 
     Utils.qsa("[data-mark-sent]", listEl).forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -256,16 +333,27 @@
   function renderBulkBar(items) {
     var bar = document.getElementById("nt-bulkbar");
     var count = Object.keys(selected).length;
-    var pendingCount = (items || getItems()).filter(function (n) { return n.status === "pendente"; }).length;
-    bar.style.display = pendingCount ? "flex" : "none";
-    document.getElementById("nt-select-count").textContent = count + " selecionado(s)";
+    var total = (items || getItems()).length;
+    bar.style.display = (total || deleting) ? "flex" : "none";
+    document.getElementById("nt-select-count").textContent = count ? fmtInt(count) + " selecionado(s)" : "Selecionar todos (" + fmtInt(total) + ")";
     var openBtn = document.getElementById("nt-bulk-open");
     var dismissBtn = document.getElementById("nt-bulk-dismiss");
-    openBtn.disabled = count === 0;
-    dismissBtn.disabled = count === 0;
+    var delBtn = document.getElementById("nt-bulk-delete");
+    openBtn.disabled = count === 0 || !!deleting;
+    dismissBtn.disabled = count === 0 || !!deleting;
+    if (delBtn) {
+      delBtn.style.display = isAdmin() ? "" : "none";
+      delBtn.disabled = count === 0 || !!deleting;
+    }
+    var prog = document.getElementById("nt-del-progress");
+    if (prog) {
+      prog.style.display = deleting ? "" : "none";
+      if (deleting) prog.textContent = "Excluindo… " + fmtInt(deleting.done) + " de " + fmtInt(deleting.total) + " (mantenha esta tela aberta)";
+    }
     var selectAll = document.getElementById("nt-select-all");
-    selectAll.checked = pendingCount > 0 && count === pendingCount;
-    selectAll.indeterminate = count > 0 && count < pendingCount;
+    selectAll.disabled = !!deleting;
+    selectAll.checked = total > 0 && count === total;
+    selectAll.indeterminate = count > 0 && count < total;
   }
 
 
@@ -349,15 +437,63 @@
   // (plano Free) — ver incidente de 26/11/2026.
   var CHUNK = 20, CHUNK_PAUSE_MS = 1200;
   function dismissInChunks(ids) {
+    ids = ids.slice();
     var total = ids.length, done = 0;
-    Toast.show("Dispensando " + total + " notificação(ões) vencida(s)…", "info");
+    Toast.show("Dispensando " + fmtInt(total) + " notificação(ões)…", "info");
     (function next() {
       var part = ids.splice(0, CHUNK);
-      if (!part.length) { Toast.show("Pronto: " + done + " notificação(ões) vencida(s) dispensada(s)", "success"); render(); return; }
+      if (!part.length) { Toast.show("Pronto: " + fmtInt(done) + " notificação(ões) dispensada(s)", "success"); render(); return; }
       DB.batch(function () { part.forEach(function (id) { var n = DB.get("notifications", id); if (n && n.status === "pendente") { Notificacoes.dismiss(id); done++; } }); });
       render();
       setTimeout(next, CHUNK_PAUSE_MS);
     })();
+  }
+
+  // Exclusão definitiva em lotes (01/12/2026): cada exclusão é um pedido ao
+  // banco; milhares de uma vez sobrecarregariam o servidor (plano Free). Cada
+  // lote entra na fila durável do aparelho (db.js), então mesmo se a tela for
+  // fechada no meio, o que já foi pedido termina de ser enviado depois.
+  var DEL_CHUNK = 25, DEL_PAUSE_MS = 1000;
+  function deleteInChunks(ids) {
+    ids = ids.slice();
+    Notificacoes.prepareDelete(); // marca a limpeza: os excluídos não são gerados de novo
+    deleting = { total: ids.length, done: 0 };
+    render();
+    (function next() {
+      var part = ids.splice(0, DEL_CHUNK);
+      if (!part.length) {
+        var n = deleting.done;
+        deleting = null;
+        DB.log("Notificações", "Excluiu definitivamente " + n + " notificação(ões) de WhatsApp (limpeza da base)");
+        Toast.show("Pronto: " + fmtInt(n) + " notificação(ões) excluída(s)", "success");
+        render();
+        return;
+      }
+      var failed = false;
+      DB.batch(function () {
+        part.forEach(function (id) {
+          if (failed) return;
+          if (!DB.get("notifications", id)) { deleting.done++; return; }
+          if (Notificacoes.removeNotification(id)) deleting.done++;
+          else failed = true;
+        });
+      });
+      if (failed) {
+        var left = deleting.total - deleting.done;
+        deleting = null;
+        Toast.show("Exclusão interrompida (sem conexão com o servidor?). " + fmtInt(left) + " ficaram para depois: selecione e exclua de novo.", "danger");
+        render();
+        return;
+      }
+      render();
+      setTimeout(next, DEL_PAUSE_MS);
+    })();
+  }
+
+  function fmtInt(n) { return Number(n || 0).toLocaleString("pt-BR"); }
+  function fmtDuration(secs) {
+    if (secs < 90) return secs + " segundos";
+    return Math.round(secs / 60) + " minutos";
   }
 
   // ---------------- Envio guiado ----------------
@@ -519,8 +655,11 @@
     if (p) { p.classList.add("nt-pulse"); p.focus(); }
   }
 
-  function kpi(label, value, icon, color, bg) {
-    return '<div class="kpi-card"><div class="kpi-icon" style="background:' + bg + ';color:' + color + ';"><i class="fa-solid ' + icon + '"></i></div>' +
+  function kpi(label, value, icon, color, bg, key) {
+    var f = key && KPI_FILTERS[key];
+    var active = f && f.type === filters.type && f.status === filters.status;
+    var attrs = key ? ' data-kpi="' + key + '" role="button" tabindex="0" title="Ver na lista"' : '';
+    return '<div class="kpi-card' + (key ? ' kpi-card-clickable' : '') + (active ? ' nt-kpi-active' : '') + '"' + attrs + '><div class="kpi-icon" style="background:' + bg + ';color:' + color + ';"><i class="fa-solid ' + icon + '"></i></div>' +
       '<div class="kpi-label">' + label + '</div><div class="kpi-value">' + value + '</div></div>';
   }
 })();
