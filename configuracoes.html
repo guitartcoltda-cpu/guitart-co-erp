@@ -46,6 +46,13 @@
 <link rel="stylesheet" href="assets/css/style.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
 <script>window.PAGE_META = { title: "Configurações", subtitle: "Centros de custo, categorias, serviços e dados do sistema" };</script>
+<style>
+  /* Dados da Empresa (03/12/2026) */
+  .emp-section { margin: 22px 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--gray-500); }
+  .emp-section:first-child { margin-top: 0; }
+  .emp-socio { display: grid; grid-template-columns: 2fr 1.2fr 1.2fr auto; gap: 10px; align-items: end; margin-bottom: 10px; }
+  @media (max-width: 760px) { .emp-socio { grid-template-columns: 1fr; } #p-empresa .form-grid.cols-3 { grid-template-columns: 1fr; } }
+</style>
 </head>
 <body data-page="configuracoes">
   <div id="page-loading-overlay" class="page-loading-overlay">
@@ -75,7 +82,8 @@
         </div>
 
         <div class="tabs" id="cfg-tabs">
-          <button class="tab-btn active" data-panel="p-cc">Centros de Custo</button>
+          <button class="tab-btn active" data-panel="p-empresa">Dados da Empresa</button>
+          <button class="tab-btn" data-panel="p-cc">Centros de Custo</button>
           <button class="tab-btn" data-panel="p-cat">Categorias</button>
           <button class="tab-btn" data-panel="p-srv">Serviços</button>
           <button class="tab-btn" data-panel="p-pacotes">Pacotes</button>
@@ -90,7 +98,62 @@
           <button class="tab-btn" data-panel="p-data">Backup e Dados</button>
         </div>
 
-        <div class="tab-panel active" id="p-cc">
+        <!-- Dados cadastrais da empresa (03/12/2026): registro do Cartão CNPJ e da
+             Ficha Cadastral da JUCESP, guardado em settings.companyInfo. -->
+        <div class="tab-panel active" id="p-empresa">
+          <div class="card">
+            <div class="card-header"><div><h3>Dados da Empresa</h3><div class="card-header-sub" id="emp-status"></div></div>
+              <button class="btn btn-ghost btn-sm" id="emp-copy" type="button"><i class="fa-regular fa-copy"></i> Copiar dados</button></div>
+            <div class="card-body">
+              <h4 class="emp-section">Identificação</h4>
+              <div class="form-grid cols-3">
+                <div class="form-field"><label>Razão social</label><input type="text" id="emp-razao"></div>
+                <div class="form-field"><label>Nome fantasia</label><input type="text" id="emp-fantasia"></div>
+                <div class="form-field"><label>CNPJ</label><input type="text" id="emp-cnpj" placeholder="00.000.000/0000-00" inputmode="numeric"></div>
+                <div class="form-field"><label>Inscrição estadual</label><input type="text" id="emp-ie" placeholder="Não informada"></div>
+                <div class="form-field"><label>NIRE (Junta Comercial)</label><input type="text" id="emp-nire" inputmode="numeric"></div>
+                <div class="form-field"><label>Situação cadastral</label><input type="text" id="emp-situacao"></div>
+                <div class="form-field"><label>Natureza jurídica</label><input type="text" id="emp-natureza"></div>
+                <div class="form-field"><label>Porte</label><input type="text" id="emp-porte"></div>
+                <div class="form-field"><label>Capital social</label><input type="text" id="emp-capital"></div>
+                <div class="form-field"><label>Data de abertura (CNPJ)</label><input type="date" id="emp-abertura"></div>
+                <div class="form-field"><label>Início de atividade</label><input type="date" id="emp-inicio"></div>
+                <div class="form-field"><label>Nome do salão no sistema</label><input type="text" id="cfg-company"></div>
+              </div>
+
+              <h4 class="emp-section">Endereço e contato</h4>
+              <div class="form-grid cols-3">
+                <div class="form-field"><label>CEP</label><input type="text" id="emp-cep" placeholder="00000-000" inputmode="numeric"></div>
+                <div class="form-field"><label>Logradouro</label><input type="text" id="emp-logradouro"></div>
+                <div class="form-field"><label>Número</label><input type="text" id="emp-numero"></div>
+                <div class="form-field"><label>Complemento</label><input type="text" id="emp-complemento"></div>
+                <div class="form-field"><label>Bairro</label><input type="text" id="emp-bairro"></div>
+                <div class="form-field"><label>Município</label><input type="text" id="emp-municipio"></div>
+                <div class="form-field"><label>UF</label><input type="text" id="emp-uf" maxlength="2"></div>
+                <div class="form-field"><label>E-mail</label><input type="email" id="emp-email"></div>
+                <div class="form-field"><label>Telefone</label><input type="text" id="emp-telefone"><span class="hint" id="emp-telefone-hint"></span></div>
+              </div>
+
+              <h4 class="emp-section">Atividades (CNAE)</h4>
+              <div class="form-grid">
+                <div class="form-field full"><label>Atividade principal</label><input type="text" id="emp-cnae-principal"></div>
+                <div class="form-field full"><label>Atividades secundárias (uma por linha)</label><textarea id="emp-cnae-sec" rows="3"></textarea></div>
+              </div>
+
+              <h4 class="emp-section">Sócios</h4>
+              <div id="emp-socios"></div>
+              <button class="btn btn-ghost btn-sm mt-8" id="emp-add-socio" type="button"><i class="fa-solid fa-plus"></i> Adicionar sócio</button>
+
+              <h4 class="emp-section">WhatsApp</h4>
+              <div class="form-field"><label>Link de avaliação no Google</label><input type="url" id="cfg-google-review" placeholder="https://g.page/r/.../review">
+                <div class="small text-muted mt-4">Vai no pedido de avaliação por WhatsApp. Dica: no Perfil da Empresa no Google, em "Pedir avaliações", copie o link curto: ele já abre a tela das estrelas. Em branco, usa a busca de avaliações do salão.</div></div>
+
+              <button class="btn btn-primary mt-16" id="btn-save-company"><i class="fa-solid fa-floppy-disk"></i> Salvar dados da empresa</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="p-cc">
           <div class="toolbar"><div></div><div class="toolbar-actions"><button class="btn btn-primary btn-sm" id="btn-new-cc"><i class="fa-solid fa-plus"></i> Novo Centro de Custo</button></div></div>
           <div class="card"><div class="table-wrap"><table class="data-table" id="tbl-cc"></table></div></div>
         </div>
@@ -200,15 +263,6 @@
 
         <div class="tab-panel" id="p-data">
           <div class="grid-2">
-            <div class="card">
-              <div class="card-header"><h3>Dados da Empresa</h3></div>
-              <div class="card-body">
-                <div class="form-field"><label>Nome do Salão</label><input type="text" id="cfg-company"></div>
-                <div class="form-field mt-8"><label>Link de avaliação no Google</label><input type="url" id="cfg-google-review" placeholder="https://g.page/r/.../review">
-                  <div class="small text-muted mt-4">Vai no pedido de avaliação por WhatsApp. Dica: no Perfil da Empresa no Google, em "Pedir avaliações", copie o link curto: ele já abre a tela das estrelas. Em branco, usa a busca de avaliações do salão.</div></div>
-                <button class="btn btn-primary mt-16" id="btn-save-company">Salvar</button>
-              </div>
-            </div>
             <div class="card">
               <div class="card-header"><h3>Backup</h3></div>
               <div class="card-body">
