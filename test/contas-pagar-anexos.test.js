@@ -37,9 +37,12 @@ w.DB = {
   findOne: (t, fn) => (store[t] || []).find(fn) || null, batch: fn => fn(),
   update: (t, id, p) => { updates.push({ id, p }); return Object.assign(store[t].find(x => x.id === id), p); },
   log: (a, b) => logs.push(a + ": " + b),
+  insert: (t, r) => { r = Object.assign({ id: "n" + (store[t].length + 1) }, r); store[t].push(r); return r; },
   getAttachmentFull: (t, id) => { fetched.push(id); return Promise.resolve(id === "t1" ? FULL : null); }
 };
 w.Charts = { palette: ["#1", "#2", "#3", "#4", "#5"], bar: () => {}, line: () => {}, rankingList: () => {}, hbar: () => {} };
+const approvals = [];
+w.Approvals = { request: (type, summary, payload) => approvals.push({ type, summary, payload }) };
 const opened = [];
 w.open = () => { const win = { location: { href: "" }, closed: false, close() { this.closed = true; } }; opened.push(win); return win; };
 w.URL.createObjectURL = () => "blob:fake";
@@ -118,6 +121,34 @@ const rowOf = desc => [...$("tbl-cp").tBodies[0].rows].find(r => r.textContent.i
   d.querySelector('[data-bucket=""]').click();
   $("btn-cp-export").click();
   ok(/"Forma de Pagamento";"Anexo"/.test(csv) && /"Conta de luz".*"Boleto";"boleto-luz\.pdf"/.test(csv), "CSV com forma de pagamento e anexo");
+
+  // ---- Nova conta a pagar ----
+  const before = store.transactions.length;
+  $("btn-cp-new").click();
+  ok(!!$("cp-new-desc") && $("cp-new-pay").value === "Boleto", "nova conta: modal abre com Boleto");
+  $("cp-new-save").click();
+  ok(store.transactions.length === before, "sem descrição/valor não salva");
+  $("cp-new-desc").value = "Aluguel";
+  $("cp-new-amount").value = "2.500,00";
+  $("cp-new-date").value = "2027-01-31";
+  $("cp-new-repeat").value = "3"; $("cp-new-repeat").dispatchEvent(new w.Event("change"));
+  ok(/3 contas pendentes, uma por mês, de 31\/01\/2027 a 31\/03\/2027/.test(txt($("cp-new-repeat-note"))), "aviso da repetição: " + txt($("cp-new-repeat-note")));
+  $("cp-new-save").click();
+  const novos = store.transactions.slice(before);
+  ok(novos.length === 3 && novos.every(t => t.type === "despesa" && t.status === "pendente" && t.amount === 2500 && t.categoryId === "cat1" && t.costCenterId === "cc1" && t.paymentMethod === "Boleto"), "3 contas pendentes de R$ 2.500: " + JSON.stringify(novos.map(t => [t.description, t.date, t.amount])));
+  ok(novos.map(t => t.date).join() === "2027-01-31,2027-02-28,2027-03-31", "vencimentos mês a mês (fim de mês ajustado): " + novos.map(t => t.date).join());
+  ok(novos[1].description === "Aluguel (2/3)", "descrição numerada");
+  ok(!!rowOf("Aluguel (1/3)"), "aparece na lista");
+  ok(logs.some(l => /Criou 3 contas a pagar mensais "Aluguel"/.test(l)), "registrado no log");
+  // cartão acima de 3x: aprovação
+  $("btn-cp-new").click();
+  $("cp-new-desc").value = "Cadeira nova"; $("cp-new-amount").value = "3.000,00";
+  $("cp-new-pay").value = "Cartão de Crédito"; $("cp-new-pay").dispatchEvent(new w.Event("change"));
+  ok($("cp-new-inst-field").style.display === "", "parcelas aparecem no cartão");
+  $("cp-new-inst").value = "6";
+  const before2 = store.transactions.length;
+  $("cp-new-save").click();
+  ok(store.transactions.length === before2 && approvals.length === 1 && approvals[0].payload.records[0].installments === 6, "6x no cartão vai para aprovação, nada gravado");
 
   ok(errors.length === 0, "sem erros no fim: " + errors.join(" | "));
   console.log("\n" + passed + " passaram, " + failed + " falharam");
