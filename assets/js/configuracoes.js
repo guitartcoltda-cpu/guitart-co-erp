@@ -70,26 +70,7 @@
     Utils.qs("#btn-new-pacote").addEventListener("click", function () { openPacoteModal(null); });
     Utils.qs("#btn-new-group").addEventListener("click", function () { openGroupModal(null); });
 
-    Utils.qs("#cfg-company").value = (DB.getSettings() || {}).companyName || "";
-    // Link de avaliação no Google (01/12/2026) — usado no pedido de avaliação
-    // por WhatsApp (ver googleReviewUrl em notificacoes.js). Defensivo: se o
-    // HTML em cache ainda não tiver o campo, salva só o nome como antes.
-    var reviewInput = Utils.qs("#cfg-google-review");
-    if (reviewInput) reviewInput.value = (DB.getSettings() || {}).googleReviewUrl || "";
-    Utils.qs("#btn-save-company").addEventListener("click", function () {
-      var name = Utils.qs("#cfg-company").value.trim();
-      var patch = { companyName: name };
-      if (reviewInput) {
-        var url = reviewInput.value.trim();
-        if (url && !/^https:\/\/\S+$/i.test(url)) { Toast.show("O link de avaliação precisa começar com https:// e não pode ter espaços", "danger"); return; }
-        var prevUrl = (DB.getSettings() || {}).googleReviewUrl || "";
-        patch.googleReviewUrl = url;
-        if (url !== prevUrl) DB.log("Configurações", url ? "Alterou o link de avaliação no Google" : "Removeu o link de avaliação no Google (volta ao padrão)");
-      }
-      DB.updateSettings(patch);
-      DB.log("Configurações", "Atualizou o nome da empresa para \"" + name + "\"");
-      Toast.show("Dados da empresa atualizados", "success");
-    });
+    initCompanyPanel();
 
     Utils.qs("#btn-export-json").addEventListener("click", function () {
       var btn = Utils.qs("#btn-export-json");
@@ -455,6 +436,188 @@
     });
   }
 
+  // ---------------- Dados da Empresa (03/12/2026) ----------------
+  // Registro dos dados cadastrais (Cartão CNPJ + Ficha Cadastral da JUCESP),
+  // guardado em settings.companyInfo. Enquanto ninguém salvar, o formulário
+  // vem preenchido com os dados desses documentos (emitidos em 18/07/2025)
+  // e avisa que ainda falta salvar. CPF, RG e endereço residencial dos sócios
+  // ficam de fora de propósito (dado pessoal: consultar os documentos).
+  var COMPANY_DOC_DEFAULTS = {
+    razaoSocial: "GUITART & CO LTDA",
+    nomeFantasia: "GUITART & CO",
+    cnpj: "61.794.868/0001-03",
+    inscricaoEstadual: "",
+    nire: "35267439759",
+    situacaoCadastral: "Ativa",
+    naturezaJuridica: "206-2 - Sociedade Empresária Limitada",
+    porte: "EPP",
+    capitalSocial: "R$ 100.000,00",
+    dataAbertura: "2025-07-17",
+    inicioAtividade: "2025-07-04",
+    cep: "11410-010",
+    logradouro: "Rua Buenos Aires",
+    numero: "470",
+    complemento: "",
+    bairro: "Pitangueiras",
+    municipio: "Guarujá",
+    uf: "SP",
+    email: "guitartco2025@gmail.com",
+    telefone: "(13) 8222-5005",
+    cnaePrincipal: "96.02-5-01 - Cabeleireiros, manicure e pedicure",
+    cnaeSecundarios: "47.72-5-00 - Comércio varejista de cosméticos, produtos de perfumaria e de higiene pessoal\n96.02-5-02 - Atividades de estética e outros serviços de cuidados com a beleza",
+    socios: [
+      { nome: "Kaic Guitart Marques da Silva", cargo: "Sócio e administrador", participacao: "R$ 50.000,00 (50%)" },
+      { nome: "Nilson da Costa Dias Junior", cargo: "Sócio", participacao: "R$ 50.000,00 (50%)" }
+    ]
+  };
+  var COMPANY_FIELDS = [
+    ["razaoSocial", "emp-razao", "Razão social"], ["nomeFantasia", "emp-fantasia", "Nome fantasia"],
+    ["cnpj", "emp-cnpj", "CNPJ"], ["inscricaoEstadual", "emp-ie", "Inscrição estadual"],
+    ["nire", "emp-nire", "NIRE"], ["situacaoCadastral", "emp-situacao", "Situação cadastral"],
+    ["naturezaJuridica", "emp-natureza", "Natureza jurídica"], ["porte", "emp-porte", "Porte"],
+    ["capitalSocial", "emp-capital", "Capital social"], ["dataAbertura", "emp-abertura", "Data de abertura"],
+    ["inicioAtividade", "emp-inicio", "Início de atividade"],
+    ["cep", "emp-cep", "CEP"], ["logradouro", "emp-logradouro", "Logradouro"], ["numero", "emp-numero", "Número"],
+    ["complemento", "emp-complemento", "Complemento"], ["bairro", "emp-bairro", "Bairro"],
+    ["municipio", "emp-municipio", "Município"], ["uf", "emp-uf", "UF"],
+    ["email", "emp-email", "E-mail"], ["telefone", "emp-telefone", "Telefone"],
+    ["cnaePrincipal", "emp-cnae-principal", "Atividade principal"], ["cnaeSecundarios", "emp-cnae-sec", "Atividades secundárias"]
+  ];
+
+  function cnpjValid(v) {
+    var d = String(v || "").replace(/\D/g, "");
+    if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
+    function dv(len) {
+      var w = len === 12 ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+      var sum = 0;
+      for (var i = 0; i < len; i++) sum += Number(d.charAt(i)) * w[i];
+      var r = sum % 11;
+      return r < 2 ? 0 : 11 - r;
+    }
+    return dv(12) === Number(d.charAt(12)) && dv(13) === Number(d.charAt(13));
+  }
+
+  function phoneHint(v) {
+    var d = String(v || "").replace(/\D/g, "");
+    if (d.length === 10 && /^[6-9]/.test(d.charAt(2))) return "Parece celular com 8 dígitos: confira se falta o 9 na frente.";
+    return "";
+  }
+
+  function socioRowHtml(sc) {
+    sc = sc || {};
+    var esc = Utils.escapeHtml;
+    return '<div class="emp-socio">' +
+      '<div class="form-field"><label>Nome</label><input type="text" data-socio="nome" value="' + esc(sc.nome || "") + '"></div>' +
+      '<div class="form-field"><label>Cargo</label><input type="text" data-socio="cargo" value="' + esc(sc.cargo || "") + '"></div>' +
+      '<div class="form-field"><label>Participação</label><input type="text" data-socio="participacao" value="' + esc(sc.participacao || "") + '"></div>' +
+      '<button type="button" class="btn btn-ghost btn-sm btn-icon" data-socio-remove title="Remover sócio"><i class="fa-solid fa-trash"></i></button>' +
+      '</div>';
+  }
+
+  function readCompanyForm() {
+    var info = {};
+    COMPANY_FIELDS.forEach(function (f) { var el = Utils.qs("#" + f[1]); info[f[0]] = el ? String(el.value || "").trim() : ""; });
+    info.uf = info.uf.toUpperCase();
+    info.socios = Utils.qsa("#emp-socios .emp-socio").map(function (row) {
+      var o = {};
+      ["nome", "cargo", "participacao"].forEach(function (k) { o[k] = String(row.querySelector('[data-socio="' + k + '"]').value || "").trim(); });
+      return o;
+    }).filter(function (o) { return o.nome || o.cargo || o.participacao; });
+    return info;
+  }
+
+  function fillCompanyForm(info) {
+    COMPANY_FIELDS.forEach(function (f) { var el = Utils.qs("#" + f[1]); if (el) el.value = info[f[0]] || ""; });
+    Utils.qs("#emp-socios").innerHTML = (info.socios || []).map(socioRowHtml).join("");
+    Utils.qs("#emp-telefone-hint").textContent = phoneHint(info.telefone);
+  }
+
+  function companyStatus() {
+    var st = DB.getSettings() || {};
+    var ci = st.companyInfo;
+    var el = Utils.qs("#emp-status");
+    if (!el) return;
+    if (ci && ci.updatedAt) {
+      el.textContent = "Última atualização: " + Utils.fmtDate(String(ci.updatedAt).slice(0, 10)) + (ci.updatedBy ? " por " + ci.updatedBy : "");
+    } else {
+      el.innerHTML = '<span style="color:#b7791f;"><i class="fa-solid fa-circle-info"></i> Preenchido a partir do Cartão CNPJ e da Ficha da JUCESP (emitidos em 18/07/2025). Confira e clique em Salvar para gravar no sistema.</span>';
+    }
+  }
+
+  function companySummaryText(info) {
+    var lines = [];
+    COMPANY_FIELDS.forEach(function (f) {
+      var v = info[f[0]];
+      if (!v) return;
+      if (f[0] === "dataAbertura" || f[0] === "inicioAtividade") v = Utils.fmtDate(v);
+      if (f[0] === "cnaeSecundarios") v = "\n  " + v.split("\n").join("\n  ");
+      lines.push(f[2] + ": " + v);
+    });
+    if (info.socios && info.socios.length) {
+      lines.push("Sócios:");
+      info.socios.forEach(function (sc) { lines.push("  " + [sc.nome, sc.cargo, sc.participacao].filter(Boolean).join(" · ")); });
+    }
+    return lines.join("\n");
+  }
+
+  function initCompanyPanel() {
+    var st = DB.getSettings() || {};
+    if (!Utils.qs("#emp-razao")) {
+      // HTML antigo em cache: mantém só o que existia (nome + link do Google).
+      var nameEl = Utils.qs("#cfg-company"), linkEl = Utils.qs("#cfg-google-review"), btnOld = Utils.qs("#btn-save-company");
+      if (nameEl) nameEl.value = st.companyName || "";
+      if (linkEl) linkEl.value = st.googleReviewUrl || "";
+      if (btnOld) btnOld.addEventListener("click", function () {
+        var patch = { companyName: nameEl ? nameEl.value.trim() : st.companyName };
+        if (linkEl) patch.googleReviewUrl = linkEl.value.trim();
+        DB.updateSettings(patch);
+        Toast.show("Dados da empresa atualizados", "success");
+      });
+      return;
+    }
+    fillCompanyForm(Object.assign({}, COMPANY_DOC_DEFAULTS, st.companyInfo || {}));
+    Utils.qs("#cfg-company").value = st.companyName || "";
+    Utils.qs("#cfg-google-review").value = st.googleReviewUrl || "";
+    companyStatus();
+
+    Utils.qs("#emp-telefone").addEventListener("input", function (e) { Utils.qs("#emp-telefone-hint").textContent = phoneHint(e.target.value); });
+    Utils.qs("#emp-add-socio").addEventListener("click", function () {
+      Utils.qs("#emp-socios").insertAdjacentHTML("beforeend", socioRowHtml({}));
+    });
+    Utils.qs("#emp-socios").addEventListener("click", function (e) {
+      var rm = e.target.closest("[data-socio-remove]");
+      if (rm) rm.closest(".emp-socio").remove();
+    });
+    Utils.qs("#emp-copy").addEventListener("click", function () {
+      var text = companySummaryText(readCompanyForm());
+      var done = function () { Toast.show("Dados da empresa copiados", "success"); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { Toast.show("Não foi possível copiar", "danger"); });
+      else Toast.show("Não foi possível copiar neste navegador", "danger");
+    });
+
+    Utils.qs("#btn-save-company").addEventListener("click", function () {
+      var info = readCompanyForm();
+      var name = Utils.qs("#cfg-company").value.trim();
+      var url = Utils.qs("#cfg-google-review").value.trim();
+      if (info.cnpj && !cnpjValid(info.cnpj)) { Toast.show("CNPJ inválido: confira os números", "danger"); return; }
+      if (info.cep && info.cep.replace(/\D/g, "").length !== 8) { Toast.show("O CEP precisa ter 8 números", "danger"); return; }
+      if (info.uf && !/^[A-Z]{2}$/.test(info.uf)) { Toast.show("UF precisa ter 2 letras (ex.: SP)", "danger"); return; }
+      if (info.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(info.email)) { Toast.show("E-mail inválido", "danger"); return; }
+      if (url && !/^https:\/\/\S+$/i.test(url)) { Toast.show("O link de avaliação precisa começar com https:// e não pode ter espaços", "danger"); return; }
+      var who = "";
+      try { var u = window.CurrentUser && window.CurrentUser.get(); if (u) who = ((u.firstName || "") + " " + (u.lastName || "")).trim(); } catch (e) { who = ""; }
+      info.updatedAt = new Date().toISOString();
+      info.updatedBy = who;
+      var prev = DB.getSettings() || {};
+      DB.updateSettings({ companyInfo: info, companyName: name, googleReviewUrl: url });
+      DB.log("Configurações", "Atualizou os dados cadastrais da empresa (" + (info.razaoSocial || "sem razão social") + (info.cnpj ? ", CNPJ " + info.cnpj : "") + ")");
+      if (name !== (prev.companyName || "")) DB.log("Configurações", "Atualizou o nome do salão no sistema para \"" + name + "\"");
+      if (url !== (prev.googleReviewUrl || "")) DB.log("Configurações", url ? "Alterou o link de avaliação no Google" : "Removeu o link de avaliação no Google (volta ao padrão)");
+      companyStatus();
+      Toast.show("Dados da empresa salvos", "success");
+    });
+  }
+
   // ---------------- Permissões (per-user page access) ----------------
   // allowedPages on a user record: array of NAV page filenames the user may
   // open, or missing/null = full access (see assets/js/auth.js). The list
@@ -478,6 +641,7 @@
 
   function configTabItems() {
     return [
+      { panel: "p-empresa", label: "Dados da Empresa" },
       { panel: "p-cc", label: "Centros de Custo" },
       { panel: "p-cat", label: "Categorias" },
       { panel: "p-srv", label: "Serviços" },
