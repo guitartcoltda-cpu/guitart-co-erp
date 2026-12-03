@@ -257,19 +257,22 @@
       Utils.thSort("Descrição", "description", sortState) +
       Utils.thSort("Categoria", "category", sortState) +
       Utils.thSort("Centro de Custo", "costCenter", sortState) +
-      (paga ? Utils.thSort("Forma de Pagamento", "paymentMethod", sortState) : Utils.thSort("Situação", "situacao", sortState)) +
+      (paga ? Utils.thSort("Forma de Pagamento", "paymentMethod", sortState) : Utils.thSort("Situação", "situacao", sortState) + Utils.thSort("Pagamento", "paymentMethod", sortState)) +
       Utils.thSort("Valor", "amount", sortState, { className: "text-right" }) +
       '<th></th></tr></thead><tbody>' +
       filtered.map(function (t) {
         var cat = categories.find(function (c) { return c.id === t.categoryId; });
         var cc = costCenters.find(function (c) { return c.id === t.costCenterId; });
+        var payTxt = (t.paymentMethod ? Utils.escapeHtml(t.paymentMethod) : "-") + (t.installments > 1 ? ' <span class="small text-muted">(' + t.installments + 'x)</span>' : "");
         return '<tr>' +
           '<td class="cp-col-check"><input type="checkbox" class="cp-row-check" data-id="' + t.id + '"' + (selectedIds[t.id] ? " checked" : "") + '></td>' +
           '<td class="text-num">' + Utils.fmtDate(t.date) + '</td>' +
-          '<td>' + Utils.escapeHtml(t.description) + '</td>' +
+          '<td>' + Utils.escapeHtml(t.description) + attachmentLinkHtml(t) + linkedPeopleHtml(t) + '</td>' +
           '<td>' + (cat ? '<span class="chip">' + Utils.escapeHtml(cat.name) + '</span>' : "-") + '</td>' +
           '<td>' + Utils.escapeHtml(cc ? cc.name : "-") + '</td>' +
-          '<td>' + (paga ? (t.paymentMethod ? Utils.escapeHtml(t.paymentMethod) : "-") : situationBadge(t._bucket)) + '</td>' +
+          (paga
+            ? '<td>' + payTxt + (t.reconciled ? ' <span class="badge badge-success" title="Conciliado com o extrato bancário"><i class="fa-solid fa-check"></i> Conciliado</span>' : "") + '</td>'
+            : '<td>' + situationBadge(t._bucket) + '</td><td>' + payTxt + '</td>') +
           '<td class="text-right text-num text-danger">' + Utils.fmtMoney(t.amount) + '</td>' +
           '<td><div class="flex gap-6">' +
             '<button class="btn btn-icon btn-ghost" data-edit="' + t.id + '" title="Editar"><i class="fa-solid fa-pen"></i></button>' +
@@ -283,6 +286,9 @@
     Utils.qsa("[data-edit]", tbl).forEach(function (b) { b.addEventListener("click", function () { openEditModal(b.getAttribute("data-edit")); }); });
     Utils.qsa("[data-pay]", tbl).forEach(function (b) { b.addEventListener("click", function () { openPayModal(b.getAttribute("data-pay")); }); });
     Utils.qsa("[data-revert]", tbl).forEach(function (b) { b.addEventListener("click", function () { revertToPendente([b.getAttribute("data-revert")]); }); });
+    Utils.qsa("[data-view-attachment]", tbl).forEach(function (a) {
+      a.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openAttachment(a.getAttribute("data-view-attachment")); });
+    });
     Utils.qsa(".cp-row-check", tbl).forEach(function (cb) {
       cb.addEventListener("change", function () {
         var id = cb.getAttribute("data-id");
@@ -409,6 +415,42 @@
     });
   }
 
+  // ---------------- Mesmas informações de Lançamentos (03/12/2026) ----------------
+  // Pedido do João: tudo o que é registrado no lançamento (boleto/fatura ou
+  // comprovante anexado, forma de pagamento, parcelas, funcionário/cliente
+  // vinculado, conciliação) precisa aparecer também aqui. O anexo fica no
+  // próprio lançamento (transactions.attachment) — é o MESMO registro, então
+  // anexar aqui aparece em Lançamentos e vice-versa.
+  function attachmentLinkHtml(t) {
+    if (!t.attachment) return "";
+    var nm = t.attachment.name ? " (" + t.attachment.name + ")" : "";
+    return ' <a href="#" class="cp-attach-link" data-view-attachment="' + t.id + '" title="' + Utils.escapeHtml("Ver anexo" + nm) + '"><i class="fa-solid fa-paperclip"></i></a>';
+  }
+  function linkedPeopleHtml(t) {
+    var parts = [];
+    if (t.employeeId) { var e = DB.get("employees", t.employeeId); if (e) parts.push("Funcionário: " + e.name); }
+    if (t.clientId) { var c = DB.get("clients", t.clientId); if (c) parts.push("Cliente: " + c.name); }
+    return parts.length ? '<div class="small text-muted">' + Utils.escapeHtml(parts.join(" · ")) + '</div>' : "";
+  }
+  // Abre o anexo numa aba nova. O cache local guarda só um "resumo" do anexo
+  // (sem o arquivo) — o arquivo completo é buscado no servidor na hora (mesmo
+  // caminho de Lançamentos Financeiros). A aba é aberta já no clique para o
+  // navegador não bloquear como pop-up.
+  function openAttachment(id) {
+    var win = window.open("", "_blank");
+    DB.getAttachmentFull("transactions", id).then(function (full) {
+      var openUrl = full && full.dataUrl ? Utils.dataUrlToBlobUrl(full.dataUrl) : null;
+      if (openUrl) { if (win) win.location.href = openUrl; }
+      else { if (win) win.close(); Toast.show("Não foi possível carregar o anexo", "danger"); }
+    });
+  }
+  function attachmentViewHtml(t) {
+    if (!t.attachment) return "";
+    return '<div class="form-field full"><label>Anexo do lançamento</label><div><a href="#" data-view-attachment="' + t.id + '"><i class="fa-solid fa-paperclip"></i> ' +
+      Utils.escapeHtml(t.attachment.name || "Abrir anexo") + '</a></div></div>';
+  }
+  var PAY_METHODS = ["Pix", "Transferência", "Boleto", "Cartão de Crédito", "Cartão de Débito", "Dinheiro"];
+
   function situationBadge(bucket) {
     if (bucket === "vencida") return '<span class="badge badge-danger">Vencida</span>';
     if (bucket === "hoje") return '<span class="badge badge-warning">Vence Hoje</span>';
@@ -423,11 +465,10 @@
   // Financeiros e achar aquele lançamento lá. Cobre os campos mais comuns
   // de correção rápida (descrição, valor, data, categoria, centro de
   // custo — e, quando a conta já está paga, também a forma de pagamento).
-  // Campos mais avançados do lançamento (parcelas, cliente/funcionário
-  // vinculado, comprovante anexado) continuam só em Lançamentos
-  // Financeiros — não fazem parte do uso típico de uma despesa/conta a
-  // pagar e o `DB.update` abaixo é um PATCH parcial, então eles
-  // continuam intactos mesmo sem aparecer aqui.
+  // 03/12/2026: forma de pagamento (também nas pendentes), parcelas e o
+  // anexo (boleto/fatura/comprovante) agora são editáveis aqui também;
+  // cliente/funcionário vinculado aparece (só leitura). O `DB.update` abaixo
+  // continua sendo um PATCH parcial.
   function openEditModal(id) {
     var t = DB.get("transactions", id);
     if (!t) return;
@@ -444,16 +485,32 @@
       '<div class="form-field"><label>Centro de Custo</label><select id="cp-edit-cc">' +
         costCenters.map(function (c) { return '<option value="' + c.id + '"' + (c.id === t.costCenterId ? " selected" : "") + '>' + Utils.escapeHtml(c.name) + '</option>'; }).join("") +
       '</select></div>' +
-      (paga ? '<div class="form-field"><label>Forma de Pagamento</label><select id="cp-edit-pay">' +
+      '<div class="form-field"><label>Forma de Pagamento</label><select id="cp-edit-pay">' +
         // BUG CORRIGIDO (19/11/2026): mesma correção de financeiro.js — mantém a
         // forma de pagamento atual em vez de trocá-la por "Pix" ao salvar.
-        Utils.withCurrentOption(["Pix", "Transferência", "Boleto", "Cartão de Crédito", "Cartão de Débito", "Dinheiro"], t.paymentMethod).map(function (p) {
+        // 03/12/2026: aparece também nas pendentes (ex.: Boleto), igual a Lançamentos.
+        (t.paymentMethod ? [] : ['<option value="">Não informada</option>']).concat(Utils.withCurrentOption(PAY_METHODS, t.paymentMethod).map(function (p) {
           return '<option value="' + Utils.escapeHtml(p) + '"' + (t.paymentMethod === p ? " selected" : "") + '>' + Utils.escapeHtml(p) + '</option>';
-        }).join("") + '</select></div>' : "") +
-      '</div>';
+        })).join("") + '</select></div>' +
+      '<div class="form-field" id="cp-edit-inst-field" style="display:' + (t.paymentMethod === "Cartão de Crédito" ? "" : "none") + ';"><label>Parcelas</label><select id="cp-edit-inst">' +
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (n) { return '<option value="' + n + '"' + ((t.installments || 1) === n ? " selected" : "") + '>' + n + 'x' + (n === 1 ? " (à vista)" : "") + '</option>'; }).join("") + '</select></div>' +
+      (linkedPeopleHtml(t) ? '<div class="form-field full"><label>Vinculado a</label>' + linkedPeopleHtml(t).replace('class="small text-muted"', '') + '<div class="small text-muted">Para trocar, edite em Lançamentos Financeiros.</div></div>' : "") +
+      '</div>' +
+      Utils.attachmentFieldHtml("cpe", "Boleto, fatura ou comprovante (opcional)");
     var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="cp-edit-save">Salvar Alterações</button>';
     var box = Modal.open({ title: "Editar Lançamento", bodyHtml: body, footHtml: foot });
     Utils.wireMoneyMask(box.querySelector("#cp-edit-amount"), t.amount);
+    var cpeAttachment = Utils.wireAttachmentField(box, "cpe", t.attachment || null);
+    // Mesmo cuidado de Lançamentos: o anexo do cache vem sem o arquivo; busca
+    // a versão completa só para o preview (salvar antes disso não apaga nada —
+    // ver remoteUpsert em db.js).
+    if (t.attachment) {
+      DB.getAttachmentFull("transactions", t.id).then(function (full) {
+        if (full && cpeAttachment.get() === t.attachment) cpeAttachment.set(full);
+      });
+    }
+    var paySel = box.querySelector("#cp-edit-pay"), instField = box.querySelector("#cp-edit-inst-field");
+    paySel.addEventListener("change", function () { instField.style.display = paySel.value === "Cartão de Crédito" ? "" : "none"; });
     box.querySelector("#cp-edit-save").addEventListener("click", function () {
       var desc = box.querySelector("#cp-edit-desc").value.trim();
       var amount = Utils.moneyMaskToFloat(box.querySelector("#cp-edit-amount"));
@@ -466,7 +523,10 @@
         categoryId: box.querySelector("#cp-edit-cat").value,
         costCenterId: box.querySelector("#cp-edit-cc").value
       };
-      if (paga) patch.paymentMethod = box.querySelector("#cp-edit-pay").value;
+      var pm = paySel.value;
+      if (pm || t.paymentMethod) patch.paymentMethod = pm || null;
+      patch.installments = pm === "Cartão de Crédito" ? (parseInt(box.querySelector("#cp-edit-inst").value, 10) || 1) : null;
+      patch.attachment = cpeAttachment.get();
       DB.update("transactions", t.id, patch);
       DB.log("Contas a Pagar", "Editou o lançamento \"" + desc + "\" (" + Utils.fmtMoney(amount) + ")");
       Toast.show("Lançamento atualizado", "success");
@@ -483,12 +543,16 @@
       '<div class="form-field"><label>Valor (R$)</label><input type="text" id="cp-pay-amount"></div>' +
       '<div class="form-field"><label>Data do Pagamento</label><input type="date" id="cp-pay-date" value="' + Utils.todayISO() + '"></div>' +
       '<div class="form-field"><label>Forma de Pagamento</label><select id="cp-pay-method">' +
-        ["Pix", "Transferência", "Boleto", "Cartão de Crédito", "Cartão de Débito", "Dinheiro"].map(function (p) { return "<option>" + p + "</option>"; }).join("") +
+        Utils.withCurrentOption(PAY_METHODS, t.paymentMethod).map(function (p) { return '<option value="' + Utils.escapeHtml(p) + '"' + (t.paymentMethod === p ? " selected" : "") + '>' + Utils.escapeHtml(p) + '</option>'; }).join("") +
       '</select></div>' +
+      attachmentViewHtml(t) +
       '</div>';
     var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="cp-pay-save">Confirmar Pagamento</button>';
     var box = Modal.open({ title: "Marcar Conta como Paga", bodyHtml: body, footHtml: foot });
     Utils.wireMoneyMask(box.querySelector("#cp-pay-amount"), t.amount);
+    Utils.qsa("[data-view-attachment]", box).forEach(function (a) {
+      a.addEventListener("click", function (e) { e.preventDefault(); openAttachment(a.getAttribute("data-view-attachment")); });
+    });
     box.querySelector("#cp-pay-save").addEventListener("click", function () {
       var amount = Utils.moneyMaskToFloat(box.querySelector("#cp-pay-amount"));
       var date = box.querySelector("#cp-pay-date").value;
@@ -518,13 +582,16 @@
     var filtered = getFiltered();
     var costCenters = DB.all("costCenters"), categories = DB.all("categories");
     var header = paga
-      ? ["Data do Pagamento", "Descrição", "Categoria", "Centro de Custo", "Forma de Pagamento", "Valor"]
-      : ["Vencimento", "Descrição", "Categoria", "Centro de Custo", "Situação", "Valor"];
+      ? ["Data do Pagamento", "Descrição", "Categoria", "Centro de Custo", "Forma de Pagamento", "Valor", "Anexo"]
+      : ["Vencimento", "Descrição", "Categoria", "Centro de Custo", "Situação", "Valor", "Forma de Pagamento", "Anexo"];
     var rows = filtered.map(function (t) {
       var cat = categories.find(function (c) { return c.id === t.categoryId; });
       var cc = costCenters.find(function (c) { return c.id === t.costCenterId; });
       var col5 = paga ? (t.paymentMethod || "") : (BUCKET_LABELS[t._bucket] || t._bucket);
-      return [t.date, t.description, cat ? cat.name : "", cc ? cc.name : "", col5, String(t.amount).replace(".", ",")];
+      var row = [t.date, t.description, cat ? cat.name : "", cc ? cc.name : "", col5, String(t.amount).replace(".", ",")];
+      if (!paga) row.push(t.paymentMethod || "");
+      row.push(t.attachment ? (t.attachment.name || "Sim") : "");
+      return row;
     });
     var csv = [header].concat(rows).map(function (r) {
       return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(";");
