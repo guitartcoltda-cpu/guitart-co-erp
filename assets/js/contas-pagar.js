@@ -63,6 +63,8 @@
       render();
     });
     Utils.qs("#btn-cp-export").addEventListener("click", exportCSV);
+    var newBtn = Utils.qs("#btn-cp-new");
+    if (newBtn) newBtn.addEventListener("click", openNewModal);
     Utils.qs("#btn-cp-bulk-pay").addEventListener("click", bulkAction);
     Utils.qs("#btn-cp-bulk-date").addEventListener("click", function () {
       var ids = Object.keys(selectedIds);
@@ -530,6 +532,95 @@
       DB.update("transactions", t.id, patch);
       DB.log("Contas a Pagar", "Editou o lançamento \"" + desc + "\" (" + Utils.fmtMoney(amount) + ")");
       Toast.show("Lançamento atualizado", "success");
+      Modal.close();
+      render();
+    });
+  }
+
+  // Nova conta a pagar direto nesta tela (03/12/2026, pedido do João) — cria
+  // o MESMO tipo de registro que Lançamentos Financeiros → Despesa com status
+  // "Pendente" (aparece nas duas telas). Extras úteis para conta a pagar:
+  // vencimento, anexo do boleto/fatura e "Repetir todo mês" (aluguel, luz,
+  // internet...), que cria um lançamento pendente por mês, cada um com o
+  // mesmo anexo. Cartão de crédito acima de 3x segue a mesma regra de
+  // Lançamentos: vai para aprovação de um administrador em vez de gravar.
+  function openNewModal() {
+    var categories = DB.all("categories").filter(function (c) { return c.type === "despesa"; });
+    var costCenters = DB.all("costCenters");
+    var employees = DB.all("employees").filter(function (e) { return e.status === "ativo"; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var body = '<div class="form-grid">' +
+      '<div class="form-field full"><label>Descrição</label><input type="text" id="cp-new-desc" placeholder="Ex.: Conta de luz, Aluguel, Fornecedor X"></div>' +
+      '<div class="form-field"><label>Valor (R$)</label><input type="text" id="cp-new-amount"></div>' +
+      '<div class="form-field"><label>Vencimento</label><input type="date" id="cp-new-date" value="' + Utils.todayISO() + '"></div>' +
+      '<div class="form-field"><label>Categoria</label><select id="cp-new-cat">' +
+        categories.map(function (c) { return '<option value="' + c.id + '">' + Utils.escapeHtml(c.name) + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field"><label>Centro de Custo</label><select id="cp-new-cc">' +
+        costCenters.map(function (c) { return '<option value="' + c.id + '">' + Utils.escapeHtml(c.name) + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field"><label>Forma de Pagamento</label><select id="cp-new-pay">' +
+        PAY_METHODS.map(function (p) { return '<option value="' + p + '"' + (p === "Boleto" ? " selected" : "") + '>' + p + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field" id="cp-new-inst-field" style="display:none;"><label>Parcelas</label><select id="cp-new-inst">' +
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (n) { return '<option value="' + n + '">' + n + 'x' + (n === 1 ? " (à vista)" : "") + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field"><label>Funcionário (opcional)</label><select id="cp-new-emp"><option value="">Nenhum</option>' +
+        employees.map(function (e) { return '<option value="' + e.id + '">' + Utils.escapeHtml(e.name) + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field"><label>Repetir todo mês</label><select id="cp-new-repeat">' +
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18, 24].map(function (n) { return '<option value="' + n + '">' + (n === 1 ? "Não repetir" : n + " meses") + '</option>'; }).join("") + '</select></div>' +
+      '<div class="form-field full small text-muted" id="cp-new-repeat-note" style="display:none;"></div>' +
+      '</div>' +
+      Utils.attachmentFieldHtml("cpn", "Boleto ou fatura (opcional)");
+    var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="cp-new-save">Salvar Conta a Pagar</button>';
+    var box = Modal.open({ title: "Nova Conta a Pagar", bodyHtml: body, footHtml: foot });
+    Utils.wireMoneyMask(box.querySelector("#cp-new-amount"), 0);
+    var att = Utils.wireAttachmentField(box, "cpn", null);
+    var catSel = box.querySelector("#cp-new-cat"), ccSel = box.querySelector("#cp-new-cc");
+    function syncCc() { var c = categories.find(function (x) { return x.id === catSel.value; }); if (c && c.costCenterId) ccSel.value = c.costCenterId; }
+    syncCc();
+    catSel.addEventListener("change", syncCc);
+    var paySel = box.querySelector("#cp-new-pay"), instField = box.querySelector("#cp-new-inst-field");
+    paySel.addEventListener("change", function () { instField.style.display = paySel.value === "Cartão de Crédito" ? "" : "none"; });
+    var repSel = box.querySelector("#cp-new-repeat"), repNote = box.querySelector("#cp-new-repeat-note"), dateIn = box.querySelector("#cp-new-date");
+    function updRepeat() {
+      var n = parseInt(repSel.value, 10) || 1;
+      if (n <= 1 || !dateIn.value) { repNote.style.display = "none"; return; }
+      repNote.style.display = "";
+      repNote.innerHTML = '<i class="fa-solid fa-circle-info"></i> Serão criadas ' + n + ' contas pendentes, uma por mês, de ' + Utils.fmtDate(dateIn.value) + ' a ' + Utils.fmtDate(Utils.addMonths(dateIn.value, n - 1)) + ', cada uma com o valor informado.';
+    }
+    repSel.addEventListener("change", updRepeat);
+    dateIn.addEventListener("change", updRepeat);
+
+    box.querySelector("#cp-new-save").addEventListener("click", function () {
+      var desc = box.querySelector("#cp-new-desc").value.trim();
+      var amount = Utils.moneyMaskToFloat(box.querySelector("#cp-new-amount"));
+      var date = dateIn.value;
+      if (!desc) { Toast.show("Informe uma descrição", "danger"); return; }
+      if (!amount || amount <= 0) { Toast.show("Informe um valor válido", "danger"); return; }
+      if (!date) { Toast.show("Informe o vencimento", "danger"); return; }
+      if (!catSel.value) { Toast.show("Escolha uma categoria", "danger"); return; }
+      var pay = paySel.value;
+      var inst = pay === "Cartão de Crédito" ? (parseInt(box.querySelector("#cp-new-inst").value, 10) || 1) : 1;
+      var n = parseInt(repSel.value, 10) || 1;
+      var empId = box.querySelector("#cp-new-emp").value || null;
+      var records = [];
+      for (var i = 0; i < n; i++) {
+        var rec = {
+          type: "despesa", description: n > 1 ? desc + " (" + (i + 1) + "/" + n + ")" : desc, amount: round2(amount),
+          date: i === 0 ? date : Utils.addMonths(date, i),
+          categoryId: catSel.value, costCenterId: ccSel.value, paymentMethod: pay, status: "pendente",
+          clientId: null, employeeId: empId, reconciled: false, attachment: att.get()
+        };
+        if (pay === "Cartão de Crédito") rec.installments = inst;
+        records.push(rec);
+      }
+      if (pay === "Cartão de Crédito" && inst > 3) {
+        var summary = "Despesa em " + inst + "x no crédito — " + desc + " — " + Utils.fmtMoney(round2(amount)) + (n > 1 ? " (" + n + " meses)" : "");
+        Approvals.request("parcelamento_venda", summary, { records: records, isMulti: records.length > 1, saleId: null });
+        Toast.show("Parcelamento acima de 3x enviado para aprovação de um administrador.", "info", 5000);
+        Modal.close();
+        render();
+        return;
+      }
+      DB.batch(function () { records.forEach(function (r) { DB.insert("transactions", r); }); });
+      DB.log("Contas a Pagar", "Criou " + (n > 1 ? n + " contas a pagar mensais" : "a conta a pagar") + " \"" + desc + "\" (" + Utils.fmtMoney(round2(amount)) + (n > 1 ? " cada" : "") + ", vencimento " + Utils.fmtDate(date) + ")");
+      Toast.show(n > 1 ? n + " contas a pagar criadas" : "Conta a pagar criada", "success");
       Modal.close();
       render();
     });
