@@ -359,10 +359,127 @@
     };
   }
 
+  // ---------------- Situação de cada item: pago x em aberto (03/12/2026) ----------------
+  // Pedido do João: o extrato precisa mostrar QUANDO cada pagamento foi feito
+  // e quais itens ele quitou, e diferenciar, linha a linha, o que já foi pago
+  // do que continua em aberto. Tudo vem do livro-razão de comissão
+  // (Utils.commissionLedger) — o mesmo do Comissionamento, então os dois
+  // nunca divergem. Chaves dos itens: am/par/as + id do atendimento,
+  // tip + id da gorjeta, bon + id do esporádico, con + id do consumo.
+  var KIND_LABEL = { am: "Atendimento", par: "Parceria", as: "Como assistente", tip: "Gorjeta", bon: "Esporádico", con: "Consumo" };
+  function isAdminViewer() {
+    var u = null;
+    try { u = window.CurrentUser && window.CurrentUser.get && window.CurrentUser.get(); } catch (err) { u = null; }
+    return !!(u && u.role === "Administrador");
+  }
+  function paymentRef(t, L) {
+    var cov = Utils.commissionPaymentCoverage(t);
+    if (cov) return Utils.fmtDate(cov.start) + " a " + Utils.fmtDate(cov.end);
+    var dates = (L.paymentItems[t.id] || []).map(function (pi) { var it = L.byKey[pi.key]; return it ? it.date : ""; }).filter(Boolean).sort();
+    return dates.length ? Utils.fmtDate(dates[0]) + " a " + Utils.fmtDate(dates[dates.length - 1]) : "-";
+  }
+  function paymentsOfItem(it, L) {
+    if (!it || !it.txnIds || !it.txnIds.length) return [];
+    return L.payments.filter(function (t) { return it.txnIds.indexOf(t.id) !== -1; })
+      .sort(function (a, b) { return (a.date || "").localeCompare(b.date || ""); });
+  }
+  function itemStatusHtml(key, L) {
+    var it = L.byKey[key];
+    if (!it) return '<span class="text-muted">-</span>';
+    if (it.closed) {
+      var pays = paymentsOfItem(it, L);
+      var last = pays[pays.length - 1];
+      var title = pays.map(function (t) { return "Pagamento de " + Utils.fmtMoney(t.amount) + " em " + Utils.fmtDate(t.date) + " (ref. " + paymentRef(t, L) + ")"; }).join(" · ");
+      return '<span class="badge badge-success" title="' + Utils.escapeHtml(title) + '">Pago' + (last ? " em " + Utils.fmtDate(last.date) : "") + '</span>';
+    }
+    if (it.paid > 0.005) return '<span class="badge badge-warning" title="Parte deste item já entrou num pagamento">Parcial</span>';
+    return '<span class="badge badge-warning ec-badge-open">Em aberto</span>';
+  }
+  function itemIsPaid(key, L) { var it = L.byKey[key]; return !!(it && it.closed); }
+  function itemDescription(it, data) {
+    var ref = it.ref || {};
+    var c, sv;
+    if (it.kind === "am" || it.kind === "par" || it.kind === "as") {
+      c = data.clients.find(function (x) { return x.id === ref.clientId; });
+      sv = data.services.find(function (x) { return x.id === ref.serviceId; });
+      var txt = (c ? c.name : "Cliente") + " — " + (sv ? sv.name : "serviço");
+      if (it.kind === "as") { var me = data.employeesAll.find(function (x) { return x.id === ref.employeeId; }); if (me) txt += " (com " + me.name + ")"; }
+      return txt;
+    }
+    if (it.kind === "tip") { c = data.clients.find(function (x) { return x.id === ref.clientId; }); return c ? c.name : "Gorjeta"; }
+    if (it.kind === "bon") return ref.description || "Comissionamento esporádico";
+    if (it.kind === "con") { var p = DB.all("products").find(function (x) { return x.id === ref.productId; }); return p ? p.name : "Consumo de insumo"; }
+    return "-";
+  }
+  function statusCell(key, L) { return '<td class="text-center">' + itemStatusHtml(key, L) + '</td>'; }
+
+  // Card "Pagamentos Realizados": cada pagamento que quitou algum item do
+  // período (ou que ficou com valor "sem item" ancorado nele), com data,
+  // referência, forma, valor e a lista dos itens que ele quitou.
+  function renderPayments(data, range, L) {
+    var el = document.getElementById("ec-payments");
+    if (!el) return;
+    var e = data.employee;
+    var sm = Utils.commissionSummary(e.id, range, L);
+    var ids = {};
+    sm.items.forEach(function (it) { (it.txnIds || []).forEach(function (id) { ids[id] = true; }); });
+    sm.excess.forEach(function (x) { ids[x.txn.id] = true; });
+    var pays = L.payments.filter(function (t) { return ids[t.id]; })
+      .sort(function (a, b) { return (b.date || "").localeCompare(a.date || "") || String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+    var admin = isAdminViewer();
+    var head = '<div class="card-header"><div><h3>Pagamentos Realizados</h3><div class="card-header-sub">Quando cada fechamento foi pago e quais itens ele quitou. Clique em "Ver itens" para conferir.</div></div></div>';
+    if (!pays.length) {
+      el.innerHTML = head + '<div class="card-body"><div class="small text-muted">Nenhum pagamento de comissão registrado para os itens deste período.</div></div>';
+      return;
+    }
+    var rows = pays.map(function (t) {
+      var pis = (L.paymentItems[t.id] || []).map(function (pi) { var it = L.byKey[pi.key]; return it ? { it: it, amount: pi.amount } : null; }).filter(Boolean)
+        .sort(function (a, b) { return a.it.date.localeCompare(b.it.date) || String((a.it.ref || {}).time || "").localeCompare(String((b.it.ref || {}).time || "")); });
+      var inRange = pis.filter(function (x) { return x.it.date >= range.start && x.it.date <= range.end; }).length;
+      var exc = L.excess.filter(function (x) { return x.txn.id === t.id; });
+      var excTotal = round2(exc.reduce(function (s, x) { return s + x.amount; }, 0));
+      var itemsLabel = pis.length + (pis.length === 1 ? " item" : " itens") + (inRange < pis.length ? ' <span class="small text-muted">(' + inRange + " neste período)</span>" : "");
+      var excNote = admin && excTotal > 0.01
+        ? '<div class="small text-danger" title="O valor deste pagamento passa do que os itens somam — confira se não houve pagamento em duplicidade (ver Auditoria no Comissionamento).">' +
+          Utils.fmtMoney(excTotal) + (pis.length ? " acima dos itens" : " sem itens: período já estava pago") + '</div>'
+        : "";
+      var detail = pis.length
+        ? '<table class="data-table ec-pay-items-tbl"><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th class="text-right">Valor do Atendimento</th><th class="text-right">Comissão</th></tr></thead><tbody>' +
+          pis.map(function (x) {
+            var out = x.it.date < range.start || x.it.date > range.end;
+            return '<tr' + (out ? ' class="text-muted"' : '') + '><td>' + Utils.fmtDate(x.it.date) + ((x.it.ref || {}).time ? " · " + x.it.ref.time : "") + (out ? ' <span class="small">(fora do período)</span>' : '') + '</td>' +
+              '<td>' + (KIND_LABEL[x.it.kind] || x.it.kind) + '</td>' +
+              '<td>' + Utils.escapeHtml(itemDescription(x.it, data)) + '</td>' +
+              '<td class="text-right text-num text-muted">' + ((x.it.kind === "am" || x.it.kind === "as" || x.it.kind === "par") ? Utils.fmtMoney(Number((x.it.ref || {}).price) || 0) : "-") + '</td>' +
+              '<td class="text-right text-num' + (x.amount < 0 ? ' text-danger' : '') + '">' + (x.amount < 0 ? "- " + Utils.fmtMoney(Math.abs(x.amount)) : Utils.fmtMoney(x.amount)) + '</td></tr>';
+          }).join("") + '</tbody></table>'
+        : '<div class="small text-muted" style="padding:8px 0;">Este pagamento não quitou nenhum item: os atendimentos do período dele já estavam pagos por outro lançamento.</div>';
+      return '<tr><td>' + Utils.fmtDate(t.date) + '</td><td>' + Utils.escapeHtml(paymentRef(t, L)) + '</td><td>' + Utils.escapeHtml(t.paymentMethod || "-") + '</td>' +
+        '<td>' + itemsLabel + ' <button type="button" class="btn btn-ghost btn-sm" data-pay-toggle="' + t.id + '">Ver itens</button></td>' +
+        '<td class="text-right text-num font-bold">' + Utils.fmtMoney(t.amount) + excNote + '</td></tr>' +
+        '<tr class="ec-pay-detail" data-pay-detail="' + t.id + '" style="display:none;"><td colspan="5">' + detail + '</td></tr>';
+    }).join("");
+    var total = round2(pays.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0));
+    el.innerHTML = head + '<div class="table-wrap"><table class="data-table">' +
+      '<thead><tr><th>Pago em</th><th>Referente a</th><th>Forma</th><th>Itens quitados</th><th class="text-right">Valor</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody>' +
+      '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Total pago (' + pays.length + ' pagamento' + (pays.length === 1 ? "" : "s") + ')</td><td class="text-right text-num">' + Utils.fmtMoney(total) + '</td></tr></tfoot>' +
+      '</table></div>';
+    Utils.qsa("[data-pay-toggle]", el).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = el.querySelector('[data-pay-detail="' + btn.getAttribute("data-pay-toggle") + '"]');
+        var open = row.style.display === "none";
+        row.style.display = open ? "" : "none";
+        btn.textContent = open ? "Ocultar itens" : "Ver itens";
+      });
+    });
+  }
+
   function render() {
     var data = computeForEmployeeCurrent(selectedEmployeeId);
     if (!data) return;
     var e = data.employee;
+    var L = Utils.commissionLedger();
 
     var kpis = [
       kpi("Comissão do Período", Utils.fmtMoney(data.devido), "fa-sack-dollar", "#0eb8d9", "#dbf7fc",
@@ -411,7 +528,10 @@
     document.getElementById("ec-payout").innerHTML =
       payoutItem("Corte do Período", Utils.fmtDate(cutoffDate), cutoffLabel(daysToCutoff)) +
       payoutItem("Próximo Repasse", Utils.fmtDate(payoutDate), payoutLabel(daysToPayout, data.saldo)) +
-      payoutItem("Taxa de Comissão", e.commissionRate + "%", "sobre receita de serviços concluídos");
+      payoutItem("Taxa de Comissão", e.commissionRate + "%", "sobre receita de serviços concluídos") +
+      lastPaymentItem(e.id, L);
+
+    renderPayments(data, currentRange(), L);
 
     // chart: commission by service type
     var svcEntries = Object.keys(data.byService).map(function (k) { return { name: k, value: data.byService[k] }; }).sort(function (a, b) { return b.value - a.value; });
@@ -471,11 +591,13 @@
         servico: function (a) { var s = data.services.find(function (x) { return x.id === a.serviceId; }); return s ? s.name : ""; },
         produtos: function (a) { return consumoByAppt[a.id] || 0; },
         repasseAssistente: function (a) { return asstDeductByAppt[a.id] || 0; },
-        commission: function (a) { return Utils.isParceriaAppt(a) ? 0 : Utils.apptCommissionSplit(a, e).mainCommission; }
+        commission: function (a) { return Utils.isParceriaAppt(a) ? 0 : Utils.apptCommissionSplit(a, e).mainCommission; },
+        situacao: function (a) { return itemIsPaid((Utils.isParceriaAppt(a) ? "par:" : "am:") + a.id, L) ? 1 : 0; }
       };
       var sortedAppointments = Utils.sortBy(data.appointments, ecSortState, ecSortGetters);
       var linkedConsumoTotal = 0;
       var linkedAsstDeductTotal = 0;
+      var paidCount = data.appointments.filter(function (a) { return itemIsPaid((Utils.isParceriaAppt(a) ? "par:" : "am:") + a.id, L); }).length;
       tbl.innerHTML = '<thead><tr>' +
         Utils.thSort("Data/Hora", "dataHora", ecSortState) +
         Utils.thSort("Cliente", "cliente", ecSortState) +
@@ -484,6 +606,7 @@
         Utils.thSort("Produtos", "produtos", ecSortState, { className: "text-right" }) +
         Utils.thSort("Repasse Assistente", "repasseAssistente", ecSortState, { className: "text-right" }) +
         Utils.thSort("Comissão", "commission", ecSortState, { className: "text-right" }) +
+        Utils.thSort("Situação", "situacao", ecSortState, { className: "text-center" }) +
         '</tr></thead><tbody>' +
         sortedAppointments.map(function (a) {
           var s = data.services.find(function (x) { return x.id === a.serviceId; });
@@ -511,14 +634,16 @@
             '<td class="text-right text-num' + (apptConsumo > 0 ? ' text-danger' : ' text-muted') + '">' + (apptConsumo > 0 ? "- " + Utils.fmtMoney(apptConsumo) : "-") + '</td>' +
             '<td class="text-right text-num' + (apptAsstDeduct > 0 ? ' text-danger' : ' text-muted') + '">' + (apptAsstDeduct > 0 ? "- " + Utils.fmtMoney(apptAsstDeduct) : "-") + '</td>' +
             '<td class="text-right text-num font-bold">' + Utils.fmtMoney(commission) + '</td>' +
+            statusCell((isParc ? "par:" : "am:") + a.id, L) +
             '</tr>';
         }).join("") + '</tbody>' +
         '<tfoot><tr style="border-top:2px solid var(--border-color);font-weight:800;background:var(--gray-50);">' +
-          '<td colspan="3">Total (' + data.appointments.length + ' atendimento' + (data.appointments.length === 1 ? "" : "s") + ')</td>' +
+          '<td colspan="3">Total (' + data.appointments.length + ' atendimento' + (data.appointments.length === 1 ? "" : "s") + ' · ' + paidCount + ' pago' + (paidCount === 1 ? "" : "s") + ' · ' + (data.appointments.length - paidCount) + ' em aberto)</td>' +
           '<td class="text-right text-num">' + Utils.fmtMoney(data.serviceRevenue) + '</td>' +
           '<td class="text-right text-num' + (linkedConsumoTotal > 0 ? ' text-danger' : '') + '">' + (linkedConsumoTotal > 0 ? "- " + Utils.fmtMoney(round2(linkedConsumoTotal)) : "-") + '</td>' +
           '<td class="text-right text-num' + (linkedAsstDeductTotal > 0 ? ' text-danger' : '') + '">' + (linkedAsstDeductTotal > 0 ? "- " + Utils.fmtMoney(round2(linkedAsstDeductTotal)) : "-") + '</td>' +
           '<td class="text-right text-num">' + Utils.fmtMoney(data.mainCommissionTotal) + '</td>' +
+          '<td></td>' +
         '</tr></tfoot>';
       Utils.wireSortHeaders(tbl, ecSortState, render);
     }
@@ -533,7 +658,7 @@
         asstEl.style.display = "";
         asstEl.innerHTML = '<div class="card-header"><div><h3>Atendimentos como Assistente</h3><div class="card-header-sub">Comissão ganha ajudando outro profissional</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Data/Hora</th><th>Cliente</th><th>Serviço</th><th>Profissional</th><th class="text-right">Comissão</th></tr></thead>' +
+          '<thead><tr><th>Data/Hora</th><th>Cliente</th><th>Serviço</th><th>Profissional</th><th class="text-right">Valor do Atendimento</th><th class="text-right">Comissão</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.appointmentsAsAssistant.map(function (a) {
             var s = data.services.find(function (x) { return x.id === a.serviceId; });
             var c = data.clients.find(function (x) { return x.id === a.clientId; });
@@ -542,9 +667,12 @@
             var commission = Utils.isParceriaAppt(a) ? 0 : Utils.apptCommissionSplit(a, mainEmp).assistantCommission;
             return '<tr><td>' + Utils.fmtDate(a.date) + ' · ' + a.time + '</td><td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
               '<td>' + Utils.escapeHtml(s ? s.name : "-") + '</td><td>' + Utils.escapeHtml(mainEmp ? mainEmp.name : "-") + '</td>' +
-              '<td class="text-right text-num font-bold">' + Utils.fmtMoney(commission) + '</td></tr>';
+              '<td class="text-right text-num">' + Utils.fmtMoney(Utils.isParceriaAppt(a) ? 0 : (Number(a.price) || 0)) + '</td>' +
+              '<td class="text-right text-num font-bold">' + Utils.fmtMoney(commission) + '</td>' + statusCell("as:" + a.id, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Subtotal como assistente</td><td class="text-right text-num">' + Utils.fmtMoney(data.assistantCommissionTotal) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Subtotal como assistente (' + data.appointmentsAsAssistant.length + ' atendimento' + (data.appointmentsAsAssistant.length === 1 ? "" : "s") + ')</td>' +
+            '<td class="text-right text-num">' + Utils.fmtMoney(round2(sum(data.appointmentsAsAssistant.map(function (a) { return Utils.isParceriaAppt(a) ? 0 : a.price; })))) + '</td>' +
+            '<td class="text-right text-num">' + Utils.fmtMoney(data.assistantCommissionTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -563,7 +691,7 @@
         asstDeductEl.style.display = "";
         asstDeductEl.innerHTML = '<div class="card-header"><div><h3>Desconto por Repasse a Assistente</h3><div class="card-header-sub">Sua parte no pagamento da assistente nos atendimentos em que você usou ajuda — metade do valor dela (a outra metade é despesa do salão)</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Data/Hora</th><th>Serviço</th><th>Assistente</th><th class="text-right">Repasse Total</th><th class="text-right">Sua Parte</th></tr></thead>' +
+          '<thead><tr><th>Data/Hora</th><th>Serviço</th><th>Assistente</th><th class="text-right">Repasse Total</th><th class="text-right">Sua Parte</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.assistantDeductionItems.map(function (i) {
             var s = data.services.find(function (x) { return x.id === i.serviceId; });
             var asstEmp = data.employeesAll.find(function (x) { return x.id === i.assistantId; });
@@ -571,9 +699,9 @@
               '<td>' + Utils.escapeHtml(s ? s.name : "-") + '</td>' +
               '<td>' + Utils.escapeHtml(asstEmp ? asstEmp.name : "-") + '</td>' +
               '<td class="text-right text-num">' + Utils.fmtMoney(i.assistantTotal) + '</td>' +
-              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(i.deduct) + '</td></tr>';
+              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(i.deduct) + '</td>' + statusCell("am:" + i.appointmentId, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.assistantDeductionTotal) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.assistantDeductionTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -589,7 +717,7 @@
         var products = DB.all("products");
         consumoEl.innerHTML = '<div class="card-header"><div><h3>Desconto por Consumo de Insumos</h3><div class="card-header-sub">Sua parte no custo dos produtos usados nos seus atendimentos — 50% por padrão, ou outro percentual quando ajustado no lançamento (o restante é despesa do salão)</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Data</th><th>Produto</th><th class="text-right">Qtd.</th><th class="text-right">Custo Total</th><th class="text-right">%</th><th class="text-right">Sua Parte</th></tr></thead>' +
+          '<thead><tr><th>Data</th><th>Produto</th><th class="text-right">Qtd.</th><th class="text-right">Custo Total</th><th class="text-right">%</th><th class="text-right">Sua Parte</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.consumoItems.map(function (c) {
             var p = products.find(function (x) { return x.id === c.productId; });
             var pct = c.employeeSharePercent != null ? c.employeeSharePercent : 50;
@@ -597,9 +725,9 @@
               '<td class="text-right text-num">' + (window.Consumo ? Consumo.fmtQty(c.quantity, c.unit) : c.quantity + c.unit) + '</td>' +
               '<td class="text-right text-num">' + Utils.fmtMoney(c.totalCost) + '</td>' +
               '<td class="text-right text-num">' + pct + '%</td>' +
-              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(c.employeeShare) + '</td></tr>';
+              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(c.employeeShare) + '</td>' + statusCell("con:" + c.id, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.consumoTotal) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.consumoTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -620,7 +748,7 @@
         parceriaEl.style.display = "";
         parceriaEl.innerHTML = '<div class="card-header"><div><h3>Desconto por Atendimentos em Parceria</h3><div class="card-header-sub">Atendimentos com a forma de pagamento "Parceria" não cobram o cliente nem geram comissão — sua parte negociada é descontada aqui</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Data/Hora</th><th>Cliente</th><th>Serviço</th><th class="text-right">Valor Base</th><th class="text-right">% Profissional</th><th class="text-right">Desconto</th></tr></thead>' +
+          '<thead><tr><th>Data/Hora</th><th>Cliente</th><th>Serviço</th><th class="text-right">Valor Base</th><th class="text-right">% Profissional</th><th class="text-right">Desconto</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.parceriaCostItems.map(function (it) {
             var s = data.services.find(function (x) { return x.id === it.serviceId; });
             var c = data.clients.find(function (x) { return x.id === it.clientId; });
@@ -629,9 +757,9 @@
               '<td>' + Utils.escapeHtml(s ? s.name : "-") + '</td>' +
               '<td class="text-right text-num">' + Utils.fmtMoney(it.baseValue) + '</td>' +
               '<td class="text-right text-num">' + it.splitPct + '%</td>' +
-              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(it.amount) + '</td></tr>';
+              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(it.amount) + '</td>' + statusCell("par:" + it.appointmentId, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.parceriaCostTotal) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.parceriaCostTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -646,15 +774,15 @@
         bonusEl.style.display = "";
         bonusEl.innerHTML = '<div class="card-header"><div><h3>Comissionamento Esporádico do Mês</h3><div class="card-header-sub">Lançado pela administração, somado (ou descontado) do total devido</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Descrição</th><th>Tipo</th><th class="text-right">Valor</th></tr></thead>' +
+          '<thead><tr><th>Descrição</th><th>Tipo</th><th class="text-right">Valor</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.bonuses.map(function (b) {
             var tipoLabel = b.kind === "percentual" ? "Percentual sobre venda (" + b.refPercent + "% de " + Utils.fmtMoney(b.refValue) + ")" :
               b.kind === "desconto" ? "Desconto / dedução" : "Valor fixo";
             var valClass = b.amount < 0 ? "text-danger" : "";
             var valText = b.amount < 0 ? "- " + Utils.fmtMoney(Math.abs(b.amount)) : Utils.fmtMoney(b.amount);
-            return '<tr><td>' + Utils.escapeHtml(b.description) + '</td><td>' + tipoLabel + '</td><td class="text-right text-num font-bold ' + valClass + '">' + valText + '</td></tr>';
+            return '<tr><td>' + Utils.escapeHtml(b.description) + '</td><td>' + tipoLabel + '</td><td class="text-right text-num font-bold ' + valClass + '">' + valText + '</td>' + statusCell("bon:" + b.id, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="2">Subtotal</td><td class="text-right text-num">' + Utils.fmtMoney(data.bonusTotal) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="2">Subtotal</td><td class="text-right text-num">' + Utils.fmtMoney(data.bonusTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -669,12 +797,12 @@
         tipsEl.style.display = "";
         tipsEl.innerHTML = '<div class="card-header"><div><h3>Gorjetas do Período</h3><div class="card-header-sub">Repassadas 100% a você, sem percentual do salão — já somadas ao total devido</div></div></div>' +
           '<div class="table-wrap"><table class="data-table">' +
-          '<thead><tr><th>Data</th><th>Cliente</th><th class="text-right">Gorjeta</th></tr></thead>' +
+          '<thead><tr><th>Data</th><th>Cliente</th><th class="text-right">Gorjeta</th><th class="text-center">Situação</th></tr></thead>' +
           '<tbody>' + data.tipItems.map(function (t) {
             var c = data.clients.find(function (x) { return x.id === t.clientId; });
-            return '<tr><td>' + Utils.fmtDate(t.date) + '</td><td>' + Utils.escapeHtml(c ? c.name : "-") + '</td><td class="text-right text-num font-bold text-success">+ ' + Utils.fmtMoney(t.amount) + '</td></tr>';
+            return '<tr><td>' + Utils.fmtDate(t.date) + '</td><td>' + Utils.escapeHtml(c ? c.name : "-") + '</td><td class="text-right text-num font-bold text-success">+ ' + Utils.fmtMoney(t.amount) + '</td>' + statusCell("tip:" + t.id, L) + '</tr>';
           }).join("") + '</tbody>' +
-          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="2">Total</td><td class="text-right text-num">' + Utils.fmtMoney(data.tipsReceived) + '</td></tr></tfoot>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="2">Total</td><td class="text-right text-num">' + Utils.fmtMoney(data.tipsReceived) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }
@@ -690,6 +818,15 @@
     if (days < 0) return "Repasse já realizado";
     if (days === 0) return "Repasse é hoje";
     return "Em " + days + " dia" + (days === 1 ? "" : "s");
+  }
+
+  // Último pagamento de comissão registrado para o profissional (qualquer período).
+  function lastPaymentItem(employeeId, L) {
+    var pays = L.payments.filter(function (t) { return t.employeeId === employeeId; })
+      .sort(function (a, b) { return (b.date || "").localeCompare(a.date || "") || String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+    if (!pays.length) return payoutItem("Último Pagamento", "-", "nenhum pagamento registrado");
+    var t = pays[0];
+    return payoutItem("Último Pagamento", Utils.fmtDate(t.date), Utils.fmtMoney(t.amount) + " · ref. " + paymentRef(t, L));
   }
 
   function payoutItem(label, value, sub) {
