@@ -49,12 +49,31 @@
     var startInput = Utils.qs("#cm-date-start");
     var endInput = Utils.qs("#cm-date-end");
 
-    // Ponto de partida padrão: do início do mês corrente até hoje — o
-    // usuário ajusta De/Até livremente para o corte que precisar (mês
-    // inteiro, semana, quinzena etc.).
-    customRange = { start: today.slice(0, 8) + "01", end: today };
+    // Ponto de partida padrão (03/12/2026, pedido do João): o ÚLTIMO CORTE
+    // EM ABERTO — do primeiro item ainda não pago depois do último fechamento
+    // de cada profissional até hoje (ver openCut). Assim a tela já abre no
+    // que falta pagar, sem somar semanas fechadas. Pendências antigas (itens
+    // em aberto ANTES do último fechamento, ou de quem nunca recebeu) não
+    // somem: aparecem num aviso logo abaixo das datas. Sem nenhum pagamento
+    // registrado ainda, volta ao padrão antigo (dia 1 do mês até hoje).
+    var oc = openCut(today);
+    customRange = { start: oc.start, end: today };
     startInput.value = customRange.start;
     endInput.value = customRange.end;
+
+    function setRange(s0, e0) {
+      startInput.value = s0; endInput.value = e0;
+      applyCustomRangeInputs();
+    }
+    var btnCut = Utils.qs("#cm-btn-open-cut");
+    if (btnCut) btnCut.addEventListener("click", function () { setRange(openCut(Utils.todayISO()).start, Utils.todayISO()); });
+    var btnMonth = Utils.qs("#cm-btn-month");
+    if (btnMonth) btnMonth.addEventListener("click", function () { var t = Utils.todayISO(); setRange(t.slice(0, 8) + "01", t); });
+    var gapsBox = Utils.qs("#cm-open-gaps");
+    if (gapsBox) gapsBox.addEventListener("click", function (ev) {
+      var b = ev.target.closest("[data-gap-from]");
+      if (b) setRange(b.getAttribute("data-gap-from"), Utils.todayISO());
+    });
 
     function applyCustomRangeInputs() {
       if (!startInput.value || !endInput.value) return;
@@ -80,6 +99,87 @@
     render();
     // Atualização ao vivo (ver LiveRefresh em layout.js).
     if (window.LiveRefresh) window.LiveRefresh.register(function () { render(); }, { hot: ["appointments", "transactions", "commissionBonuses"], cold: ["employees", "clients", "services", "products", "costCenters", "categories", "users"] });
+  }
+
+  // ---------------- Último corte em aberto (03/12/2026) ----------------
+  // Para cada profissional ativo: "pago até" = fim do período do pagamento
+  // mais recente (ou a data do último item quitado, se for maior). O corte em aberto começa no primeiro item NÃO pago depois dessa
+  // data (o mais cedo entre todos). Itens em aberto anteriores ao "pago até"
+  // (semanas que ficaram sem pagamento no meio) e os de quem nunca teve
+  // pagamento entram como PENDÊNCIAS ANTIGAS (gaps), mostradas num aviso —
+  // assim nada some do controle e nada é pago duas vezes. Itens com data
+  // futura (lançamento errado) são ignorados aqui, assim como o histórico
+  // importado de antes do controle de pagamentos no sistema (anterior ao
+  // início do período do primeiro pagamento registrado — 29/08/2026 na base
+  // real): esses meses foram acertados fora do sistema.
+  function openCut(today) {
+    var L = Utils.commissionLedger();
+    var empsById = {};
+    DB.all("employees").forEach(function (e) { empsById[e.id] = e; });
+    var start = null, paidThrough = {}, gaps = [];
+    var payEnd = {};
+    var controlStart = "";
+    L.payments.forEach(function (t) {
+      var c0 = Utils.commissionPaymentCoverage(t);
+      var s1 = c0 ? c0.start : "";
+      (L.paymentItems[t.id] || []).forEach(function (pi) { var it = L.byKey[pi.key]; if (it && (!s1 || it.date < s1)) s1 = it.date; });
+      if (!s1) s1 = t.date || "";
+      if (s1 && (!controlStart || s1 < controlStart)) controlStart = s1;
+    });
+    L.payments.forEach(function (t) {
+      var cov = Utils.commissionPaymentCoverage(t);
+      var end = cov ? cov.end : "";
+      (L.paymentItems[t.id] || []).forEach(function (pi) { var it = L.byKey[pi.key]; if (it && it.date > end) end = it.date; });
+      if (end > today) end = today;
+      if (end && (!payEnd[t.employeeId] || end > payEnd[t.employeeId])) payEnd[t.employeeId] = end;
+    });
+    Object.keys(L.byEmp).forEach(function (eid) {
+      var emp = empsById[eid];
+      var its = L.byEmp[eid].filter(function (it) { return it.date <= today && (!controlStart || it.date >= controlStart); });
+      var last = payEnd[eid] || "";
+      its.forEach(function (it) { if (it.closed && it.date > last) last = it.date; });
+      if (last) paidThrough[eid] = last;
+      var open = its.filter(function (it) { return !it.closed && Math.abs(it.open) >= 0.005; });
+      var after = open.filter(function (it) { return last && it.date > last; });
+      var before = open.filter(function (it) { return !last || it.date <= last; });
+      if (emp && emp.status === "ativo" && after.length) {
+        var first = after[0].date; // byEmp vem ordenado por data
+        if (!start || first < start) start = first;
+      }
+      if (before.length) {
+        var tot = round2(before.reduce(function (s0, it) { return s0 + it.open; }, 0));
+        if (Math.abs(tot) >= 0.01) gaps.push({ employee: emp || { id: eid, name: "Profissional removido" }, total: tot, count: before.length, from: before[0].date, neverPaid: !last });
+      }
+    });
+    if (!start) {
+      var anyPaid = Object.keys(paidThrough).length > 0;
+      start = anyPaid ? today : today.slice(0, 8) + "01";
+    }
+    gaps.sort(function (a, b) { return b.total - a.total; });
+    return { start: start, paidThrough: paidThrough, gaps: gaps, controlStart: controlStart };
+  }
+
+  function renderOpenCutInfo() {
+    var box = document.getElementById("cm-open-gaps");
+    if (!box) return;
+    var today = Utils.todayISO();
+    var oc = openCut(today);
+    var isCut = customRange && customRange.start === oc.start && customRange.end === today;
+    var btnCut = document.getElementById("cm-btn-open-cut");
+    if (btnCut) btnCut.classList.toggle("is-active", !!isCut);
+    var outside = oc.gaps.filter(function (g) { return !customRange || g.from < customRange.start; });
+    if (!outside.length) { box.innerHTML = ""; box.style.display = "none"; return; }
+    var total = round2(outside.reduce(function (s0, g) { return s0 + g.total; }, 0));
+    var earliest = outside.map(function (g) { return g.from; }).sort()[0];
+    box.style.display = "";
+    box.innerHTML = '<div class="cm-gaps-head"><i class="fa-solid fa-triangle-exclamation"></i> <b>Pendências fora deste período: ' + Utils.fmtMoney(total) + '</b>' +
+      '<span class="small text-muted"> itens em aberto de datas anteriores (semanas sem pagamento registrado). Confira antes de pagar, para não esquecer nem pagar duas vezes.</span>' +
+      ' <button type="button" class="btn btn-sm btn-outline" data-gap-from="' + earliest + '">Ver desde ' + Utils.fmtDate(earliest) + '</button></div>' +
+      '<ul class="cm-gaps-list">' + outside.map(function (g) {
+        return '<li><b>' + Utils.escapeHtml(g.employee.name) + '</b>: ' + Utils.fmtMoney(g.total) + ' em ' + g.count + (g.count === 1 ? " item" : " itens") +
+          ', desde ' + Utils.fmtDate(g.from) + (g.neverPaid ? ' <span class="small text-muted">(nenhum pagamento registrado)</span>' : (oc.paidThrough[g.employee.id] ? ' <span class="small text-muted">(último pago até ' + Utils.fmtDate(oc.paidThrough[g.employee.id]) + ')</span>' : '')) +
+          ' <button type="button" class="btn btn-sm btn-ghost" data-gap-from="' + g.from + '">Ver</button></li>';
+      }).join("") + '</ul>';
   }
 
   function monthLastDay(monthKey) {
@@ -629,6 +729,7 @@
     var totalAberto = rows.reduce(function (s, r) { return s + Math.max(0, r.saldo); }, 0);
 
     renderAudit();
+    renderOpenCutInfo();
     var chartSub = document.getElementById("com-chart-sub");
     if (chartSub) chartSub.textContent = "Período: " + periodLabel();
     var rankingSub = document.getElementById("com-ranking-sub");
@@ -696,6 +797,7 @@
     // Descontos/Acréscimos → Devido. A comissão como assistente de outro
     // profissional não entra nessa coluna — ela já é comissão de verdade
     // (não um ajuste), por isso soma dentro de "Comissão" (baseComissao).
+    var paidThroughMap = openCut(Utils.todayISO()).paidThrough;
     tbl.innerHTML = '<thead><tr><th class="com-col-check"><input type="checkbox" id="com-select-all"></th>' +
       Utils.thSort("Profissional", "employee", commissionSortState) +
       Utils.thSort("Atend.", "atendimentos", commissionSortState, { className: "text-right" }) +
@@ -729,7 +831,9 @@
         return '<tr>' +
           '<td class="com-col-check">' + (r.saldo > 0.01 ? '<input type="checkbox" class="com-row-check" data-id="' + r.employee.id + '"' + (selectedIds[r.employee.id] ? " checked" : "") + '>' : "") + '</td>' +
           '<td><div class="flex items-center gap-8">' + Utils.avatarHtml(r.employee.name, r.employee.photoDataUrl) +
-            '<div><div>' + Utils.escapeHtml(r.employee.name) + '</div><div class="small text-muted">' + Utils.escapeHtml(r.employee.role) + '</div></div></div></td>' +
+            '<div><div>' + Utils.escapeHtml(r.employee.name) + '</div><div class="small text-muted">' + Utils.escapeHtml(r.employee.role) + '</div>' +
+            (paidThroughMap[r.employee.id] ? '<div class="small text-muted" title="Data do item mais recente já pago a este profissional">Pago até ' + Utils.fmtDate(paidThroughMap[r.employee.id]) + '</div>' : '<div class="small text-muted">Nenhum pagamento registrado</div>') +
+            '</div></div></td>' +
           '<td class="text-right text-num">' + r.atendimentos + '</td>' +
           '<td class="text-right text-num">' + Utils.fmtMoney(r.serviceRevenue) + '</td>' +
           '<td class="text-right"><div class="text-num">' + Utils.fmtMoney(r.baseComissao) + '</div><div class="small text-muted">' + r.employee.commissionRate + '%</div>' + asstHintHtml + '</td>' +
