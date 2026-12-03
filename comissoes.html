@@ -78,6 +78,14 @@
   #tbl-commission .com-col-ajustes { min-width: 110px; }
   #tbl-commission .com-col-actions { width: 76px; }
 </style>
+<style>
+  /* Último corte em aberto + pendências antigas (03/12/2026) */
+  #cm-btn-open-cut.is-active { background: var(--color-primary, #1f3a5f); color: #fff; border-color: transparent; }
+  .cm-open-gaps { padding: 14px 18px; border-left: 4px solid #b7791f; }
+  .cm-gaps-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cm-gaps-head .fa-triangle-exclamation { color: #b7791f; }
+  .cm-gaps-list { margin: 8px 0 0 22px; padding: 0; font-size: 13px; line-height: 1.9; }
+</style>
 </head>
 <body data-page="comissoes">
   <div id="page-loading-overlay" class="page-loading-overlay">
@@ -117,8 +125,14 @@
             <div class="form-field"><label>De</label><input type="date" id="cm-date-start"></div>
             <div class="form-field"><label>Até</label><input type="date" id="cm-date-end"></div>
           </div>
+          <div class="cm-quick" style="align-self:flex-end;display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm btn-outline" id="cm-btn-open-cut" title="Do primeiro item ainda não pago depois do último fechamento até hoje"><i class="fa-solid fa-scissors"></i> Último corte em aberto</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="cm-btn-month">Mês atual</button>
+          </div>
           <div class="hint" id="cm-hint" style="align-self:center;color:var(--gray-500);font-size:12px;">A comissão é calculada sobre a receita de serviços concluídos no período (não incide sobre venda de produtos), somada a eventuais lançamentos de comissionamento esporádico com data dentro do período</div>
         </div>
+
+        <div class="card mb-16 cm-open-gaps" id="cm-open-gaps" style="display:none;"></div>
 
         <div class="kpi-grid" id="com-summary" style="margin-bottom:16px;"></div>
 
