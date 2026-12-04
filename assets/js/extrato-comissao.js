@@ -475,6 +475,71 @@
     });
   }
 
+  // ---------------- Visão consolidada x analítica (04/12/2026) ----------------
+  // Pedido do João: o extrato abre no CONSOLIDADO (KPIs, corte/repasse, resumo
+  // do período e pagamentos realizados) e um botão abre o ANALÍTICO (gráficos e
+  // todas as tabelas item a item). A escolha fica lembrada neste aparelho.
+  var ANALYTIC_KEY = "salaoErpEcAnalitico";
+  function analyticOpen() { try { return localStorage.getItem(ANALYTIC_KEY) === "1"; } catch (e) { return false; } }
+  function setAnalyticOpen(v) { try { localStorage.setItem(ANALYTIC_KEY, v ? "1" : "0"); } catch (e) { /* sem armazenamento: vale só agora */ } }
+  function applyAnalyticVisibility() {
+    var box = document.getElementById("ec-analytic");
+    var btn = document.getElementById("ec-btn-analytic");
+    var open = analyticOpen();
+    if (box) box.style.display = open ? "" : "none";
+    if (btn) btn.innerHTML = open ? '<i class="fa-solid fa-eye-slash"></i> Ocultar analítico' : '<i class="fa-solid fa-list-ul"></i> Ver analítico';
+  }
+
+  function renderConsolidated(data, L) {
+    var el = document.getElementById("ec-consolidated");
+    if (!el) return;
+    var range = currentRange();
+    var money = function (v) { return (v < 0 ? "- " : "") + Utils.fmtMoney(Math.abs(v)); };
+    var lines = [];
+    function line(label, value, note, cls) {
+      lines.push('<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + label + (note ? '<div class="ec-cons-note">' + note + '</div>' : '') + '</td><td' + (value < -0.005 ? ' class="text-danger"' : '') + '>' + money(value) + '</td></tr>');
+    }
+    var nAt = data.appointments.filter(function (a) { return !Utils.isParceriaAppt(a); }).length;
+    line("Comissão dos atendimentos (" + nAt + ")", data.mainCommissionTotal,
+      data.assistantDeductionTotal > 0.005 ? "já descontado " + Utils.fmtMoney(data.assistantDeductionTotal) + " de repasse a assistente" : "");
+    if (data.appointmentsAsAssistant.length) line("Comissão como assistente (" + data.appointmentsAsAssistant.length + ")", data.assistantCommissionTotal);
+    if (data.tipsReceived > 0.005) line("Gorjetas (" + data.tipItems.length + ")", data.tipsReceived, "repassadas 100%");
+    if (data.bonuses.length) line("Comissionamento esporádico (" + data.bonuses.length + ")", data.bonusTotal);
+    if (data.consumoTotal > 0.005) line("Desconto por consumo de insumos (" + data.consumoItems.length + ")", -data.consumoTotal);
+    if (data.parceriaCostTotal > 0.005) line("Desconto por atendimentos em parceria (" + data.parceriaCostItems.length + ")", -data.parceriaCostTotal);
+    var parts = data.mainCommissionTotal + data.assistantCommissionTotal + data.tipsReceived + data.bonusTotal - data.consumoTotal - data.parceriaCostTotal;
+    var adj = round2(data.devido - parts);
+    if (Math.abs(adj) > 0.005) line("Ajuste de itens já pagos", adj, "itens alterados depois de pagos: vale o valor do pagamento");
+    var sm = Utils.commissionSummary(data.employee.id, range, L);
+    line("Comissão do período", data.devido, "", "ec-cons-total");
+    // Recebido = o que foi pago DESTES itens (assim a conta fecha: período −
+    // recebido = saldo). Valor pago acima do devido aparece à parte (admin).
+    line("(−) Já recebido", -sm.pagoItens);
+    line("Saldo em aberto", Math.max(0, data.saldo), "", "ec-cons-saldo");
+    if (sm.pagoSemItem > 0.005 && isAdminViewer()) {
+      lines.push('<tr><td colspan="2" class="ec-cons-note text-danger"><i class="fa-solid fa-triangle-exclamation"></i> Há ' + Utils.fmtMoney(sm.pagoSemItem) +
+        ' pagos acima do devido neste período (possível duplicidade) — fora desta conta. Veja em "Pagamentos Realizados".</td></tr>');
+    }
+    var paidItems = sm.items.filter(function (it) { return it.closed; }).length;
+    var openItems = sm.openItems.length;
+    el.innerHTML = '<div class="card-header"><div><h3>Resumo do Período</h3><div class="card-header-sub">' + Utils.fmtDate(range.start) + ' a ' + Utils.fmtDate(range.end) +
+      ' · ' + paidItems + ' item(ns) pago(s) · ' + openItems + ' em aberto</div></div>' +
+      '<button type="button" class="btn btn-sm btn-primary" id="ec-btn-analytic"></button></div>' +
+      '<div class="card-body"><table class="ec-cons-tbl"><tbody>' + lines.join("") + '</tbody></table></div>';
+    var btn = document.getElementById("ec-btn-analytic");
+    btn.addEventListener("click", function () {
+      var willOpen = !analyticOpen();
+      setAnalyticOpen(willOpen);
+      applyAnalyticVisibility();
+      if (willOpen) {
+        render(); // redesenha os gráficos já visíveis (com a largura certa)
+        var box = document.getElementById("ec-analytic");
+        if (box && box.scrollIntoView) box.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+    applyAnalyticVisibility();
+  }
+
   function render() {
     var data = computeForEmployeeCurrent(selectedEmployeeId);
     if (!data) return;
@@ -532,6 +597,7 @@
       lastPaymentItem(e.id, L);
 
     renderPayments(data, currentRange(), L);
+    renderConsolidated(data, L);
 
     // chart: commission by service type
     var svcEntries = Object.keys(data.byService).map(function (k) { return { name: k, value: data.byService[k] }; }).sort(function (a, b) { return b.value - a.value; });
