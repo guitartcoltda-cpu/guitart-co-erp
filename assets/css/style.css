@@ -588,6 +588,13 @@ table.data-table thead th {
   background: var(--gray-50);
   white-space: nowrap;
 }
+/* Título da coluna segue o alinhamento dos valores (05/12/2026): .text-right
+   no <th> agora vale, e utils.js marca th-align-* pela 1ª linha de dados. */
+table.data-table thead th.text-right, table.data-table thead th.th-align-right { text-align: right; }
+table.data-table thead th.text-center, table.data-table thead th.th-align-center { text-align: center; }
+table.data-table tfoot td, table.data-table tfoot th {
+  padding: 11px 14px; border-top: 1px solid var(--border-color); background: var(--gray-50); vertical-align: middle;
+}
 table.data-table thead th.th-sortable { cursor: pointer; user-select: none; }
 table.data-table thead th.th-sortable:hover { color: var(--gray-700); }
 table.data-table thead th.th-sortable .th-sortable-label { display: inline-flex; align-items: center; gap: 5px; }
@@ -941,7 +948,7 @@ body.modal-open-lock { overflow: hidden; }
   .modal-foot .btn { flex: 1; min-width: 120px; justify-content: center; }
 
   table.data-table { font-size: 12px; }
-  table.data-table thead th, table.data-table tbody td { padding: 8px 10px; white-space: nowrap; }
+  table.data-table thead th, table.data-table tbody td, table.data-table tfoot td, table.data-table tfoot th { padding: 8px 10px; white-space: nowrap; }
 
   .recon-cols { grid-template-columns: 1fr; }
   .ec-payout-card, .al-diag-box { flex-direction: column; }
