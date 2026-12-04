@@ -19,6 +19,16 @@
   "use strict";
 
   var KIND_LABEL = { servico: "Serviço", produto: "Produto", pacote: "Pacote", historico: "Histórico importado" };
+  var TIPS = {
+    atendidos: "Clientes diferentes que realizaram pelo menos um atendimento concluído no período (inclui sessões de pacote e Parceria). Abaixo: quantos atendimentos foram concluídos no período e quantos clientes o salão já atendeu desde o início dos registros.",
+    ativos: "Clientes diferentes que foram atendidos OU pagaram algo no período (ex.: compra de produto ou pacote). Novo = primeira visita ao salão dentro do período.",
+    gasto: "Total gasto pelos clientes no período ÷ número de clientes ativos. Inclui serviços, produtos e pacotes pagos; não inclui gorjetas.",
+    frequencia: "Quantas vezes, em média, cada cliente veio ao salão no período (dias diferentes).",
+    top10: "Quanto do total gasto pelos clientes no período veio dos 10 que mais gastaram. Quanto maior, mais o salão depende desses clientes.",
+    maior: "Cliente que mais gastou no período (serviços, produtos e pacotes pagos; sem gorjetas)."
+  };
+  var KPI_TITLE = { atendidos: "Clientes Atendidos", ativos: "Clientes Ativos", gasto: "Gasto Médio por Cliente", frequencia: "Frequência Média", top10: "Concentração Top 10" };
+  var KPI_MAX_ROWS = 200;
   var showAll = false;
   var lastData = null;
 
@@ -83,8 +93,14 @@
     // Parceria) — diferente de "Clientes Ativos", que também conta quem só
     // comprou produto ou pagou algo sem atendimento.
     var servedSet = {}, apptCount = 0;
-    M.appts.forEach(function (a) { if (a.date >= range.start && a.date <= range.end) { servedSet[a.clientId] = true; apptCount++; } });
+    M.appts.forEach(function (a) {
+      if (a.date < range.start || a.date > range.end) return;
+      var sv = servedSet[a.clientId] || (servedSet[a.clientId] = { clientId: a.clientId, count: 0, last: "" });
+      sv.count++; if (a.date > sv.last) sv.last = a.date;
+      apptCount++;
+    });
     var servedCount = Object.keys(servedSet).length;
+    var served = Object.keys(servedSet).map(function (k) { return servedSet[k]; });
     rows.forEach(function (r) {
       ["total", "servico", "produto", "pacote", "historico", "tips"].forEach(function (f) { r[f] = round2(r[f]); });
       r.ticket = r.visits ? round2(r.total / r.visits) : 0;
@@ -102,7 +118,7 @@
       avgVisits: clientsCount ? Math.round((visits / clientsCount) * 10) / 10 : 0,
       top10Share: total > 0 ? Math.round((top10 / total) * 1000) / 10 : 0,
       historico: round2(rows.reduce(function (s, r) { return s + r.historico; }, 0)),
-      servedClients: servedCount, apptCount: apptCount, everServed: M.everServed
+      servedClients: servedCount, apptCount: apptCount, everServed: M.everServed, served: served
     };
   }
 
@@ -111,8 +127,9 @@
     var cur = summarize(range, M);
     var span = Utils.daysBetween(range.start, range.end) + 1;
     var prevEnd = Utils.addDays(range.start, -1);
-    var prev = summarize({ start: Utils.addDays(prevEnd, -(span - 1)), end: prevEnd }, M);
-    return { range: range, cur: cur, prev: prev };
+    var prevRange = { start: Utils.addDays(prevEnd, -(span - 1)), end: prevEnd };
+    var prev = summarize(prevRange, M);
+    return { range: range, prevRange: prevRange, cur: cur, prev: prev };
   }
 
   function delta(cur, prev) {
@@ -120,9 +137,12 @@
     var d = Math.max(-999, Math.min(999, ((cur - prev) / Math.abs(prev)) * 100));
     return '<div class="kpi-delta ' + (d >= 0 ? "up" : "down") + '"><i class="fa-solid fa-caret-' + (d >= 0 ? "up" : "down") + '"></i> ' + Math.abs(d).toFixed(1) + '% vs período anterior</div>';
   }
-  function kpi(label, value, sub, icon, color, bg, tip) {
-    var info = tip ? '<i class="fa-solid fa-circle-info kpi-info-icon" title="' + Utils.escapeHtml(tip) + '"></i>' : "";
-    return '<div class="kpi-card"><div class="kpi-icon" style="background:' + bg + ';color:' + color + ';"><i class="fa-solid ' + icon + '"></i></div>' +
+  // Cada KPI abre um pop-up com os dados que formam o número (04/12/2026):
+  // clique no ícone ⓘ ou em qualquer parte do quadro.
+  function kpi(label, value, sub, icon, color, bg, tip, key) {
+    var info = tip ? '<i class="fa-solid fa-circle-info kpi-info-icon"' + (key ? ' data-cli-kpi-info="' + key + '" role="button" tabindex="0" style="cursor:pointer;"' : '') +
+      ' title="' + Utils.escapeHtml(tip) + (key ? ' (clique para ver os detalhes)' : '') + '"></i>' : "";
+    return '<div class="kpi-card"' + (key ? ' data-cli-kpi="' + key + '" style="cursor:pointer;"' : '') + '><div class="kpi-icon" style="background:' + bg + ';color:' + color + ';"><i class="fa-solid ' + icon + '"></i></div>' +
       '<div class="kpi-label">' + label + info + '</div><div class="kpi-value">' + value + '</div>' + sub + '</div>';
   }
   function plain(sub) { return '<div class="kpi-delta text-muted" style="color:var(--gray-500);">' + sub + '</div>'; }
@@ -143,18 +163,24 @@
     kpiEl.innerHTML = [
       kpi("Clientes Atendidos", String(c.servedClients), delta(c.servedClients, p.servedClients) +
           plain(c.apptCount + " atendimento(s) concluído(s) · " + c.everServed + " cliente(s) já atendidos no salão"),
-        "fa-user-check", "#1f3a5f", "#e3e9f2", "Clientes diferentes que realizaram pelo menos um atendimento concluído no período (inclui sessões de pacote e Parceria). Abaixo: quantos atendimentos foram concluídos no período e quantos clientes o salão já atendeu desde o início dos registros."),
+        "fa-user-check", "#1f3a5f", "#e3e9f2", TIPS.atendidos, "atendidos"),
       kpi("Clientes Ativos", String(c.clients), delta(c.clients, p.clients) + plain(c.newClients + " novo(s) · " + (c.clients - c.newClients) + " recorrente(s)"),
-        "fa-users", "#0eb8d9", "#dbf7fc", "Clientes diferentes que foram atendidos OU pagaram algo no período (ex.: compra de produto ou pacote). Novo = primeira visita ao salão dentro do período."),
+        "fa-users", "#0eb8d9", "#dbf7fc", TIPS.ativos, "ativos"),
       kpi("Gasto Médio por Cliente", Utils.fmtMoney(c.avgSpend), delta(c.avgSpend, p.avgSpend),
-        "fa-sack-dollar", "#1baf7a", "#e2f5ec", "Total gasto pelos clientes no período ÷ número de clientes atendidos. Inclui serviços, produtos e pacotes pagos; não inclui gorjetas."),
+        "fa-sack-dollar", "#1baf7a", "#e2f5ec", TIPS.gasto, "gasto"),
       kpi("Frequência Média", String(c.avgVisits).replace(".", ",") + " visita(s)", plain(c.visits + " visita(s) no período"),
-        "fa-repeat", "#6d5efc", "#ece9ff", "Quantas vezes, em média, cada cliente veio ao salão no período (dias diferentes)."),
+        "fa-repeat", "#6d5efc", "#ece9ff", TIPS.frequencia, "frequencia"),
       kpi("Concentração Top 10", c.top10Share.toFixed(1).replace(".", ",") + "%", plain("da receita de clientes vem dos 10 maiores"),
-        "fa-ranking-star", "#b7791f", "#fdf2df", "Quanto do total gasto pelos clientes no período veio dos 10 que mais gastaram. Quanto maior, mais o salão depende desses clientes."),
+        "fa-ranking-star", "#b7791f", "#fdf2df", TIPS.top10, "top10"),
       kpi("Maior Cliente", top ? Utils.fmtMoney(top.total) : "-", plain(top ? Utils.escapeHtml(clientName(top.clientId)) + " · " + top.visits + " visita(s)" : "sem movimento no período"),
-        "fa-crown", "#c23b3b", "#fbe6e6")
+        "fa-crown", "#c23b3b", "#fbe6e6", TIPS.maior, top ? "maior" : null)
     ].join("");
+    Utils.qsa("[data-cli-kpi]", kpiEl).forEach(function (card) {
+      card.addEventListener("click", function () { openKpiDetail(card.getAttribute("data-cli-kpi")); });
+    });
+    Utils.qsa("[data-cli-kpi-info]", kpiEl).forEach(function (ic) {
+      ic.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openKpiDetail(ic.getAttribute("data-cli-kpi-info")); } });
+    });
 
     var sub = document.getElementById("cli-rank-sub");
     if (sub) sub.textContent = Utils.fmtDate(range.start) + " – " + Utils.fmtDate(range.end) + " · " + c.clients + " cliente(s) · total " + Utils.fmtMoney(c.total) +
@@ -203,7 +229,7 @@
   // Extrato do cliente no período: cada lançamento pago (com serviço e
   // profissional quando vem de um atendimento) e os atendimentos do
   // histórico importado.
-  function openClientDetail(cid) {
+  function openClientDetail(cid, onBack) {
     if (!lastData) return;
     var r = lastData.cur.rows.find(function (x) { return x.clientId === cid; });
     if (!r) return;
@@ -219,7 +245,7 @@
         '<td>' + KIND_LABEL[ev.kind] + (ev.txn && ev.txn.paymentMethod ? ' <span class="small text-muted">· ' + Utils.escapeHtml(ev.txn.paymentMethod) + '</span>' : '') + '</td>' +
         '<td class="text-right text-num">' + Utils.fmtMoney(ev.amount) + '</td></tr>';
     }).join("");
-    var body = '<div class="flex gap-12 mb-16" style="flex-wrap:wrap;">' +
+    var body = '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
       '<div><div class="small text-muted">Total gasto</div><div class="font-bold">' + Utils.fmtMoney(r.total) + '</div></div>' +
       '<div><div class="small text-muted">Visitas</div><div class="font-bold">' + r.visits + '</div></div>' +
       '<div><div class="small text-muted">Ticket por visita</div><div class="font-bold">' + Utils.fmtMoney(r.ticket) + '</div></div>' +
@@ -227,7 +253,174 @@
       '</div>' +
       (evs.length ? '<div class="table-wrap"><table class="data-table"><thead><tr><th>Data</th><th>Descrição</th><th>Profissional</th><th>Tipo</th><th class="text-right">Valor</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>'
         : '<div class="small text-muted">Atendido(a) no período sem valor pago registrado (ex.: sessão de pacote já pago ou Parceria).</div>');
-    Modal.open({ title: clientName(cid) + " — " + Utils.fmtDate(lastData.range.start) + " a " + Utils.fmtDate(lastData.range.end), wide: true, bodyHtml: body, footHtml: '<button class="btn btn-secondary" data-close-modal>Fechar</button>' });
+    Modal.open({ title: clientName(cid) + " — " + Utils.fmtDate(lastData.range.start) + " a " + Utils.fmtDate(lastData.range.end), wide: true, bodyHtml: body,
+      footHtml: (onBack ? '<button class="btn btn-ghost" id="cli-detail-back"><i class="fa-solid fa-arrow-left"></i> Voltar</button>' : '') + '<button class="btn btn-secondary" data-close-modal>Fechar</button>',
+      onMount: function (box) {
+        var b = box.querySelector("#cli-detail-back");
+        if (b) b.addEventListener("click", function () { onBack(); });
+      } });
+  }
+
+  // ---- Pop-up de detalhe de cada KPI (04/12/2026) ----
+  function pct(n) { return (Math.round(n * 10) / 10).toFixed(1).replace(".", ",") + "%"; }
+  function fmtNum(n) { return String(n).replace(".", ","); }
+  function stat(label, value, extra) {
+    return '<div style="min-width:130px;"><div class="small text-muted">' + label + '</div><div class="font-bold">' + value + '</div>' +
+      (extra ? '<div class="small text-muted">' + extra + '</div>' : '') + '</div>';
+  }
+  function prevLabel() {
+    return "Período anterior (" + Utils.fmtDate(lastData.prevRange.start) + " a " + Utils.fmtDate(lastData.prevRange.end) + ")";
+  }
+  function clientRows(list, cells) {
+    var shown = list.slice(0, KPI_MAX_ROWS);
+    return shown.map(function (it, i) {
+      return '<tr class="cli-kpi-client" data-client="' + it.clientId + '" style="cursor:pointer;" title="Ver a movimentação deste cliente">' + cells(it, i) + '</tr>';
+    }).join("") +
+      (list.length > KPI_MAX_ROWS ? '<tr><td colspan="9" class="small text-muted">Mostrando ' + KPI_MAX_ROWS + ' de ' + list.length + ' clientes. A lista completa sai no botão Exportar do ranking.</td></tr>' : '');
+  }
+  function table(head, bodyRows, foot) {
+    return '<div class="table-wrap" style="max-height:55vh;overflow:auto;"><table class="data-table"><thead><tr>' + head + '</tr></thead><tbody>' + bodyRows + '</tbody>' +
+      (foot ? '<tfoot><tr>' + foot + '</tr></tfoot>' : '') + '</table></div>';
+  }
+  function distTable(groups, total, valueLabel) {
+    return '<table class="data-table" style="margin-bottom:16px;"><thead><tr><th>Faixa</th><th class="text-right">Clientes</th><th class="text-right">% dos clientes</th>' + (valueLabel ? '<th class="text-right">' + valueLabel + '</th>' : '') + '</tr></thead><tbody>' +
+      groups.map(function (g) {
+        return '<tr><td>' + g.label + '</td><td class="text-right text-num">' + g.count + '</td><td class="text-right text-num">' + pct(total ? g.count / total * 100 : 0) + '</td>' +
+          (valueLabel ? '<td class="text-right text-num">' + Utils.fmtMoney(round2(g.value)) + '</td>' : '') + '</tr>';
+      }).join("") + '</tbody></table>';
+  }
+
+  function kpiDetailBody(key) {
+    var c = lastData.cur, p = lastData.prev;
+    var byId = {};
+    c.rows.forEach(function (r) { byId[r.clientId] = r; });
+    var nameOf = function (it) { return Utils.escapeHtml(clientName(it.clientId)); };
+    var head = '<div class="small text-muted" style="margin-bottom:12px;background:var(--gray-50, #f7f8fa);border-radius:8px;padding:10px 12px;"><i class="fa-solid fa-circle-info"></i> ' + Utils.escapeHtml(TIPS[key]) + '</div>';
+    var empty = '<div class="small text-muted">Nenhum cliente com movimento no período.</div>';
+
+    if (key === "atendidos") {
+      var list = c.served.slice().sort(function (a, b) { return b.count - a.count || b.last.localeCompare(a.last) || clientName(a.clientId).localeCompare(clientName(b.clientId)); });
+      var once = list.filter(function (x) { return x.count === 1; }).length;
+      return head + '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
+        stat("Clientes atendidos", String(c.servedClients), prevLabel() + ": " + p.servedClients) +
+        stat("Atendimentos concluídos", String(c.apptCount), "Anterior: " + p.apptCount) +
+        stat("Atendimentos por cliente", c.servedClients ? fmtNum(Math.round(c.apptCount / c.servedClients * 10) / 10) : "0", once + " cliente(s) com 1 atendimento") +
+        stat("Já atendidos no salão", String(c.everServed), "desde o início dos registros") + '</div>' +
+        (list.length ? table('<th>#</th><th>Cliente</th><th class="text-right">Atendimentos</th><th>Último atendimento</th>',
+          clientRows(list, function (it, i) { return '<td>' + (i + 1) + '</td><td>' + nameOf(it) + '</td><td class="text-right text-num">' + it.count + '</td><td>' + Utils.fmtDate(it.last) + '</td>'; }),
+          '<td></td><td class="font-bold">Total</td><td class="text-right text-num font-bold">' + c.apptCount + '</td><td></td>') : empty);
+    }
+
+    if (key === "ativos") {
+      var servedIds = {};
+      c.served.forEach(function (x) { servedIds[x.clientId] = true; });
+      var onlyBought = c.rows.filter(function (r) { return !servedIds[r.clientId]; }).length;
+      return head + '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
+        stat("Clientes ativos", String(c.clients), prevLabel() + ": " + p.clients) +
+        stat("Novos", String(c.newClients), "primeira visita no período") +
+        stat("Recorrentes", String(c.clients - c.newClients), "já tinham vindo antes") +
+        stat("Só compraram / pagaram", String(onlyBought), "sem atendimento concluído no período") + '</div>' +
+        (c.rows.length ? table('<th>Cliente</th><th>Situação</th><th class="text-right">Visitas</th><th class="text-right">Total gasto</th><th>Última visita</th>',
+          clientRows(c.rows, function (r) {
+            return '<td>' + nameOf(r) + (servedIds[r.clientId] ? '' : ' <span class="small text-muted">· sem atendimento</span>') + '</td>' +
+              '<td>' + (r.isNew ? '<span class="badge badge-info">Novo</span>' : '<span class="badge badge-gray">Recorrente</span>') + '</td>' +
+              '<td class="text-right text-num">' + r.visits + '</td><td class="text-right text-num">' + Utils.fmtMoney(r.total) + '</td><td>' + (r.lastVisit ? Utils.fmtDate(r.lastVisit) : "-") + '</td>';
+          })) : empty);
+    }
+
+    if (key === "gasto") {
+      var avg = c.avgSpend;
+      var above = c.rows.filter(function (r) { return r.total >= avg; });
+      var aboveSum = above.reduce(function (s, r) { return s + r.total; }, 0);
+      var bands = [
+        { label: "Sem valor pago (pacote já pago / Parceria)", test: function (v) { return v <= 0; } },
+        { label: "Até R$ 100", test: function (v) { return v > 0 && v <= 100; } },
+        { label: "De R$ 100,01 a R$ 300", test: function (v) { return v > 100 && v <= 300; } },
+        { label: "De R$ 300,01 a R$ 600", test: function (v) { return v > 300 && v <= 600; } },
+        { label: "Acima de R$ 600", test: function (v) { return v > 600; } }
+      ].map(function (b) {
+        var rs = c.rows.filter(function (r) { return b.test(r.total); });
+        return { label: b.label, count: rs.length, value: rs.reduce(function (s, r) { return s + r.total; }, 0) };
+      }).filter(function (g) { return g.count > 0; });
+      return head + '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
+        stat("Total gasto pelos clientes", Utils.fmtMoney(c.total), c.historico > 0 ? "inclui " + Utils.fmtMoney(c.historico) + " de histórico importado" : "") +
+        stat("÷ Clientes ativos", String(c.clients), "") +
+        stat("= Gasto médio", Utils.fmtMoney(avg), prevLabel() + ": " + Utils.fmtMoney(p.avgSpend)) +
+        stat("Na média ou acima", above.length + " cliente(s)", c.total > 0 ? pct(aboveSum / c.total * 100) + " do total gasto" : "") + '</div>' +
+        (c.rows.length ? distTable(bands, c.rows.length, "Total gasto") +
+          table('<th>Cliente</th><th class="text-right">Total gasto</th><th class="text-right">Diferença para a média</th><th class="text-right">Visitas</th>',
+            clientRows(c.rows, function (r) {
+              var d = round2(r.total - avg);
+              return '<td>' + nameOf(r) + '</td><td class="text-right text-num">' + Utils.fmtMoney(r.total) + '</td>' +
+                '<td class="text-right text-num ' + (d >= 0 ? "text-success" : "text-danger") + '">' + (d >= 0 ? "+" : "−") + Utils.fmtMoney(Math.abs(d)) + '</td>' +
+                '<td class="text-right text-num">' + r.visits + '</td>';
+            })) : empty);
+    }
+
+    if (key === "frequencia") {
+      var byVisits = c.rows.slice().sort(function (a, b) { return b.visits - a.visits || b.total - a.total; });
+      var groups = [1, 2, 3].map(function (n) {
+        return { label: n + " visita" + (n > 1 ? "s" : ""), count: c.rows.filter(function (r) { return r.visits === n; }).length };
+      });
+      groups.push({ label: "4 visitas ou mais", count: c.rows.filter(function (r) { return r.visits >= 4; }).length });
+      var zero = c.rows.filter(function (r) { return r.visits === 0; }).length;
+      if (zero) groups.unshift({ label: "Sem visita registrada", count: zero });
+      var back = c.rows.filter(function (r) { return r.visits >= 2; }).length;
+      return head + '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
+        stat("Visitas no período", String(c.visits), "dias diferentes, somando todos os clientes") +
+        stat("÷ Clientes ativos", String(c.clients), "") +
+        stat("= Frequência média", fmtNum(c.avgVisits) + " visita(s)", prevLabel() + ": " + fmtNum(p.avgVisits)) +
+        stat("Voltaram no período", back + " cliente(s)", c.clients ? pct(back / c.clients * 100) + " vieram 2 vezes ou mais" : "") + '</div>' +
+        (c.rows.length ? distTable(groups.filter(function (g) { return g.count > 0; }), c.rows.length) +
+          table('<th>Cliente</th><th class="text-right">Visitas</th><th class="text-right">Total gasto</th><th class="text-right">Ticket por visita</th><th>Última visita</th>',
+            clientRows(byVisits, function (r) {
+              return '<td>' + nameOf(r) + '</td><td class="text-right text-num">' + r.visits + '</td><td class="text-right text-num">' + Utils.fmtMoney(r.total) + '</td>' +
+                '<td class="text-right text-num">' + Utils.fmtMoney(r.ticket) + '</td><td>' + (r.lastVisit ? Utils.fmtDate(r.lastVisit) : "-") + '</td>';
+            })) : empty);
+    }
+
+    if (key === "top10") {
+      var top = c.rows.slice(0, 10);
+      var topSum = round2(top.reduce(function (s, r) { return s + r.total; }, 0));
+      var rest = c.rows.length - top.length, restSum = round2(c.total - topSum);
+      var acc = 0;
+      return head + '<div class="flex" style="flex-wrap:wrap;gap:16px;margin-bottom:16px;">' +
+        stat("Top 10 gastaram", Utils.fmtMoney(topSum), pct(c.top10Share) + " do total") +
+        stat("Demais clientes", Utils.fmtMoney(restSum), rest + " cliente(s)") +
+        stat("Total gasto", Utils.fmtMoney(c.total), c.clients + " cliente(s)") +
+        stat("Concentração anterior", pct(p.top10Share), prevLabel()) + '</div>' +
+        (top.length ? table('<th>Posição</th><th>Cliente</th><th class="text-right">Total gasto</th><th class="text-right">% do total</th><th class="text-right">% acumulado</th>',
+          clientRows(top, function (r, i) {
+            var sh = c.total > 0 ? r.total / c.total * 100 : 0;
+            acc += sh;
+            return '<td>' + (i + 1) + 'º</td><td>' + nameOf(r) + '</td><td class="text-right text-num">' + Utils.fmtMoney(r.total) + '</td>' +
+              '<td class="text-right text-num">' + pct(sh) + '</td><td class="text-right text-num">' + pct(acc) + '</td>';
+          }),
+          '<td></td><td class="font-bold">Top 10</td><td class="text-right text-num font-bold">' + Utils.fmtMoney(topSum) + '</td><td class="text-right text-num font-bold">' + pct(c.top10Share) + '</td><td></td>') : empty);
+    }
+    return empty;
+  }
+
+  function openKpiDetail(key) {
+    if (!lastData) return;
+    if (key === "maior") {
+      var top = lastData.cur.rows[0];
+      if (top) openClientDetail(top.clientId);
+      return;
+    }
+    if (!KPI_TITLE[key]) return;
+    Modal.open({
+      title: KPI_TITLE[key] + " — " + Utils.fmtDate(lastData.range.start) + " a " + Utils.fmtDate(lastData.range.end),
+      wide: true, bodyHtml: kpiDetailBody(key),
+      footHtml: '<button class="btn btn-secondary" data-close-modal>Fechar</button>',
+      onMount: function (box) {
+        Utils.qsa(".cli-kpi-client", box).forEach(function (tr) {
+          tr.addEventListener("click", function () {
+            openClientDetail(tr.getAttribute("data-client"), function () { openKpiDetail(key); });
+          });
+        });
+      }
+    });
   }
 
   function exportCsv() {
@@ -249,5 +442,5 @@
     if (exp) exp.addEventListener("click", exportCsv);
   }
 
-  global.DashClientes = { compute: compute, render: render, wire: wire, openClientDetail: openClientDetail };
+  global.DashClientes = { compute: compute, render: render, wire: wire, openClientDetail: openClientDetail, openKpiDetail: openKpiDetail };
 })(window);
