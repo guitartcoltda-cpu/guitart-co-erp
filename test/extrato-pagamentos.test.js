@@ -118,6 +118,23 @@ const txt = el => {
   ok(/Em aberto/.test(txt($("ec-bonus").querySelector("tbody"))), "esporádico em aberto");
   ok(/Pago em 30\/10\/2026/.test(txt($("ec-tips").querySelector("tbody"))), "gorjeta paga");
 
+  // ---- Consolidado x analítico ----
+  const cons = txt($("ec-consolidated"));
+  ok(/Resumo do Período ?01\/10\/2026 a 10\/11\/2026 · 5 item\(ns\) pago\(s\) · 3 em aberto/.test(cons), "consolidado: período e contagem de itens: " + cons.slice(0, 120));
+  ok(/Comissão dos atendimentos \(4\) R\$ 350,00/.test(cons) && /Comissão como assistente \(1\) R\$ 75,00/.test(cons) && /Gorjetas \(1\) ?repassadas 100% R\$ 10,00/.test(cons), "consolidado: comissão, assistente, gorjeta: " + cons);
+  ok(/Comissionamento esporádico \(1\) R\$ 20,00/.test(cons) && /Desconto por consumo de insumos \(1\) - R\$ 4,00/.test(cons), "consolidado: esporádico e consumo");
+  ok(/Comissão do período R\$ 451,00 \(−\) Já recebido - R\$ 385,00 Saldo em aberto R\$ 66,00/.test(cons), "consolidado: a conta fecha (451 − 385 = 66): " + cons);
+  ok(/R\$ 235,00 pagos acima do devido/.test(cons), "admin vê aviso de pago a mais no consolidado");
+  ok($("ec-analytic").style.display === "none", "analítico começa fechado");
+  ok(/Ver analítico/.test($("ec-btn-analytic").textContent), "botão Ver analítico");
+  $("ec-btn-analytic").click();
+  ok($("ec-analytic").style.display === "" && /Ocultar analítico/.test($("ec-btn-analytic").textContent), "botão abre o analítico");
+  ok(w.localStorage.getItem("salaoErpEcAnalitico") === "1", "escolha lembrada");
+  setRange("2026-10-01", "2026-11-10");
+  ok($("ec-analytic").style.display === "", "continua aberto ao trocar o período");
+  $("ec-btn-analytic").click();
+  ok($("ec-analytic").style.display === "none", "botão fecha de novo");
+
   // ---- Último pagamento ----
   ok(/Último Pagamento 31\/10\/2026 R\$ 385,00 · ref\. 10\/10\/2026 a 30\/10\/2026/.test(txt($("ec-payout"))), "último pagamento no card de repasse: " + txt($("ec-payout")));
 
