@@ -107,6 +107,25 @@
       btn.addEventListener("click", function () { openKpiDetail(btn.getAttribute("data-kpi-detail")); });
     });
 
+    // Comparativo com o MÊS ANTERIOR (04/12/2026, pedido do João): além do
+    // "vs período anterior" de cada card (mesma quantidade de dias logo
+    // antes), compara o período escolhido com o MESMO período um mês antes
+    // (ex.: 01–03/12 x 01–03/11; "Últimos 3 meses" x os 3 meses anteriores
+    // deslocados em 1 mês). Fim de mês é ajustado (31/03 → 28/02).
+    try { renderMonthCompare(range, function metricsFor(r) {
+      var concl = appointments.filter(function (a) { return inRange(a, r) && a.status === "concluido"; });
+      var paying = concl.filter(function (a) { return !Utils.isParceriaAppt(a); });
+      var svc = paying.reduce(function (s0, a) { return s0 + (a.price || 0); }, 0);
+      var rev = sum(byType(r, "receita")), exp = sum(byType(r, "despesa"));
+      var cli = window.DashClientes ? DashClientes.compute(r).cur : null;
+      return {
+        receita: rev, despesa: exp, saldo: rev - exp,
+        atendimentos: concl.length, ticket: paying.length ? svc / paying.length : 0,
+        clientesAtendidos: cli ? cli.servedClients : null, clientesNovos: cli ? cli.newClients : null,
+        gastoMedio: cli ? cli.avgSpend : null
+      };
+    }); } catch (e) { if (window.console) console.error("Comparativo com o mês anterior", e); }
+
     // KPIs da Agenda — vieram da tela de Agenda (que agora foca só no
     // calendário) para reunir todos os indicadores do sistema aqui no
     // Dashboard. São sempre "hoje" / "próximos 7 dias" / "mês atual" — não
@@ -328,6 +347,43 @@
           '</div>';
       }).join("");
     }
+  }
+
+  function renderMonthCompare(range, metricsFor) {
+    var el = document.getElementById("dash-month-compare");
+    if (!el) return;
+    var prevRange = { start: Utils.addMonths(range.start, -1), end: Utils.addMonths(range.end, -1) };
+    var cur = metricsFor(range), prev = metricsFor(prevRange);
+    var ROWS = [
+      { key: "receita", label: "Receita", money: true, icon: "fa-arrow-trend-up" },
+      { key: "despesa", label: "Despesas", money: true, invert: true, icon: "fa-arrow-trend-down" },
+      { key: "saldo", label: "Saldo", money: true, icon: "fa-scale-balanced" },
+      { key: "atendimentos", label: "Atendimentos concluídos", icon: "fa-scissors" },
+      { key: "ticket", label: "Ticket médio", money: true, icon: "fa-receipt" },
+      { key: "clientesAtendidos", label: "Clientes atendidos", icon: "fa-user-check" },
+      { key: "clientesNovos", label: "Clientes novos", icon: "fa-user-plus" },
+      { key: "gastoMedio", label: "Gasto médio por cliente", money: true, icon: "fa-sack-dollar" }
+    ];
+    function fmt(row, v) { return row.money ? Utils.fmtMoney(v) : String(Math.round(v)); }
+    var rows = ROWS.filter(function (row) { return cur[row.key] != null && prev[row.key] != null; }).map(function (row) {
+      var c = cur[row.key], p = prev[row.key], diff = c - p;
+      var good = row.invert ? diff < 0 : diff > 0;
+      var cls = Math.abs(diff) < 0.005 ? "text-muted" : (good ? "text-success" : "text-danger");
+      var arrow = Math.abs(diff) < 0.005 ? "fa-minus" : (diff > 0 ? "fa-caret-up" : "fa-caret-down");
+      var pctV = Math.max(-999, Math.min(999, diff / Math.abs(p || 1) * 100));
+      var pct = Math.abs(p) < 0.01 ? "sem base" : (pctV > 0 ? "+" : pctV < 0 ? "−" : "") + Math.abs(pctV).toFixed(1).replace(".", ",") + "%";
+      var diffTxt = (diff > 0 ? "+" : diff < 0 ? "−" : "") + (row.money ? Utils.fmtMoney(Math.abs(diff)) : String(Math.abs(Math.round(diff))));
+      return '<tr><td><i class="fa-solid ' + row.icon + ' text-muted" style="width:18px;"></i> ' + row.label + '</td>' +
+        '<td class="text-right text-num font-bold">' + fmt(row, c) + '</td>' +
+        '<td class="text-right text-num">' + fmt(row, p) + '</td>' +
+        '<td class="text-right text-num ' + cls + '">' + diffTxt + '</td>' +
+        '<td class="text-right text-num ' + cls + '"><i class="fa-solid ' + arrow + '"></i> ' + (Math.abs(diff) < 0.005 ? "0,0%" : pct) + '</td></tr>';
+    }).join("");
+    var lbl = function (r) { return Utils.fmtDate(r.start) + " a " + Utils.fmtDate(r.end); };
+    el.innerHTML = '<div class="card-header"><div><h3><i class="fa-solid fa-calendar-week" style="margin-right:8px;color:var(--color-primary);"></i>Comparativo com o Mês Anterior</h3>' +
+      '<div class="card-header-sub">' + lbl(range) + ' x ' + lbl(prevRange) + ' (mesmo período, um mês antes)</div></div></div>' +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th>Indicador</th><th class="text-right">Período atual</th><th class="text-right">Mês anterior</th><th class="text-right">Diferença</th><th class="text-right">Variação</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>';
   }
 
   function sum(arr) { return arr.reduce(function (s, t) { return s + t.amount; }, 0); }
