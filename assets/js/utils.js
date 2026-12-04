@@ -1367,11 +1367,29 @@
     head.setAttribute("data-th-aligned", "1");
   }
 
+  // Tabela fora de um .table-wrap (comum nos pop-ups) estourava a largura
+  // no celular e o pop-up inteiro rolava de lado (05/12/2026). Embrulha na
+  // mesma caixa de rolagem das demais tabelas: só a tabela rola, o resto fica
+  // enquadrado na tela.
+  function wrapLooseTable(tbl) {
+    var parent = tbl.parentElement;
+    if (!parent || parent.classList.contains("table-wrap") || tbl.closest(".table-wrap, [data-no-wrap]")) return;
+    var wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    var mb = tbl.style.marginBottom;
+    if (mb) { wrap.style.marginBottom = mb; tbl.style.marginBottom = ""; }
+    parent.insertBefore(wrap, tbl);
+    wrap.appendChild(tbl);
+    bindTableScrollHint(wrap);
+  }
+
   function scanTableScrollHints() {
     var wraps = document.querySelectorAll(".table-wrap");
     for (var i = 0; i < wraps.length; i++) bindTableScrollHint(wraps[i]);
     var tables = document.querySelectorAll("table.data-table");
-    for (var j = 0; j < tables.length; j++) { try { alignTableHeaders(tables[j]); } catch (e) {} }
+    for (var j = 0; j < tables.length; j++) {
+      try { wrapLooseTable(tables[j]); alignTableHeaders(tables[j]); } catch (e) {}
+    }
   }
 
   if (typeof document !== "undefined") {

@@ -283,11 +283,11 @@
       (foot ? '<tfoot><tr>' + foot + '</tr></tfoot>' : '') + '</table></div>';
   }
   function distTable(groups, total, valueLabel) {
-    return '<table class="data-table" style="margin-bottom:16px;"><thead><tr><th>Faixa</th><th class="text-right">Clientes</th><th class="text-right">% dos clientes</th>' + (valueLabel ? '<th class="text-right">' + valueLabel + '</th>' : '') + '</tr></thead><tbody>' +
+    return '<div class="table-wrap" style="margin-bottom:16px;"><table class="data-table"><thead><tr><th>Faixa</th><th class="text-right">Clientes</th><th class="text-right">% dos clientes</th>' + (valueLabel ? '<th class="text-right">' + valueLabel + '</th>' : '') + '</tr></thead><tbody>' +
       groups.map(function (g) {
         return '<tr><td>' + g.label + '</td><td class="text-right text-num">' + g.count + '</td><td class="text-right text-num">' + pct(total ? g.count / total * 100 : 0) + '</td>' +
           (valueLabel ? '<td class="text-right text-num">' + Utils.fmtMoney(round2(g.value)) + '</td>' : '') + '</tr>';
-      }).join("") + '</tbody></table>';
+      }).join("") + '</tbody></table></div>';
   }
 
   function kpiDetailBody(key) {
