@@ -40,8 +40,10 @@
       events.push({ clientId: t.clientId, date: t.date, amount: Number(t.amount) || 0, kind: kind, txn: t, appointmentId: t.appointmentId || null });
     });
     var visitDays = {}; // clientId -> { date: true }
+    var appts = [];      // atendimentos concluídos { clientId, date } (KPI "Clientes Atendidos")
     DB.all("appointments").forEach(function (a) {
       if (a.status !== "concluido" || !a.clientId || !a.date) return;
+      appts.push({ clientId: a.clientId, date: a.date });
       (visitDays[a.clientId] || (visitDays[a.clientId] = {}))[a.date] = true;
       if (a._importBatch && !apptWithTx[a.id] && !(Utils.isParceriaAppt && Utils.isParceriaAppt(a))) {
         var price = Number(a.price) || 0;
@@ -51,7 +53,9 @@
     events.forEach(function (ev) { (visitDays[ev.clientId] || (visitDays[ev.clientId] = {}))[ev.date] = true; });
     var firstSeen = {};
     Object.keys(visitDays).forEach(function (cid) { firstSeen[cid] = Object.keys(visitDays[cid]).sort()[0]; });
-    return { events: events, tips: tips, visitDays: visitDays, firstSeen: firstSeen };
+    var everServed = {};
+    appts.forEach(function (a) { everServed[a.clientId] = true; });
+    return { events: events, tips: tips, visitDays: visitDays, firstSeen: firstSeen, appts: appts, everServed: Object.keys(everServed).length };
   }
 
   function summarize(range, M) {
@@ -73,6 +77,13 @@
       r.lastVisit = days.sort()[days.length - 1];
     });
     var rows = Object.keys(by).map(function (k) { return by[k]; }).filter(function (r) { return r.visits > 0 || r.total > 0; });
+    // Clientes que realizaram atendimento (04/12/2026): só atendimentos
+    // CONCLUÍDOS no período (qualquer forma de pagamento, inclusive pacote e
+    // Parceria) — diferente de "Clientes Ativos", que também conta quem só
+    // comprou produto ou pagou algo sem atendimento.
+    var servedSet = {}, apptCount = 0;
+    M.appts.forEach(function (a) { if (a.date >= range.start && a.date <= range.end) { servedSet[a.clientId] = true; apptCount++; } });
+    var servedCount = Object.keys(servedSet).length;
     rows.forEach(function (r) {
       ["total", "servico", "produto", "pacote", "historico", "tips"].forEach(function (f) { r[f] = round2(r[f]); });
       r.ticket = r.visits ? round2(r.total / r.visits) : 0;
@@ -89,7 +100,8 @@
       avgSpend: clientsCount ? round2(total / clientsCount) : 0,
       avgVisits: clientsCount ? Math.round((visits / clientsCount) * 10) / 10 : 0,
       top10Share: total > 0 ? Math.round((top10 / total) * 1000) / 10 : 0,
-      historico: round2(rows.reduce(function (s, r) { return s + r.historico; }, 0))
+      historico: round2(rows.reduce(function (s, r) { return s + r.historico; }, 0)),
+      servedClients: servedCount, apptCount: apptCount, everServed: M.everServed
     };
   }
 
@@ -128,8 +140,11 @@
     var c = data.cur, p = data.prev;
     var top = c.rows[0];
     kpiEl.innerHTML = [
-      kpi("Clientes Atendidos", String(c.clients), delta(c.clients, p.clients) + plain(c.newClients + " novo(s) · " + (c.clients - c.newClients) + " recorrente(s)"),
-        "fa-users", "#0eb8d9", "#dbf7fc", "Clientes diferentes que foram atendidos ou pagaram algo no período. Novo = primeira visita ao salão dentro do período."),
+      kpi("Clientes Atendidos", String(c.servedClients), delta(c.servedClients, p.servedClients) +
+          plain(c.apptCount + " atendimento(s) concluído(s) · " + c.everServed + " cliente(s) já atendidos no salão"),
+        "fa-user-check", "#1f3a5f", "#e3e9f2", "Clientes diferentes que realizaram pelo menos um atendimento concluído no período (inclui sessões de pacote e Parceria). Abaixo: quantos atendimentos foram concluídos no período e quantos clientes o salão já atendeu desde o início dos registros."),
+      kpi("Clientes Ativos", String(c.clients), delta(c.clients, p.clients) + plain(c.newClients + " novo(s) · " + (c.clients - c.newClients) + " recorrente(s)"),
+        "fa-users", "#0eb8d9", "#dbf7fc", "Clientes diferentes que foram atendidos OU pagaram algo no período (ex.: compra de produto ou pacote). Novo = primeira visita ao salão dentro do período."),
       kpi("Gasto Médio por Cliente", Utils.fmtMoney(c.avgSpend), delta(c.avgSpend, p.avgSpend),
         "fa-sack-dollar", "#1baf7a", "#e2f5ec", "Total gasto pelos clientes no período ÷ número de clientes atendidos. Inclui serviços, produtos e pacotes pagos; não inclui gorjetas."),
       kpi("Frequência Média", String(c.avgVisits).replace(".", ",") + " visita(s)", plain(c.visits + " visita(s) no período"),
