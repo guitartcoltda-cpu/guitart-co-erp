@@ -83,7 +83,10 @@ ok(all.cur.historico === 1499, "total de histórico importado: " + all.cur.histo
 DC.wire(() => ({ start: "2026-12-01", end: "2026-12-04" }));
 DC.render({ start: "2026-12-01", end: "2026-12-04" });
 const k = txt($("cli-kpi-grid"));
-ok(/Clientes Atendidos 4/.test(k) && /1 novo\(s\) · 3 recorrente\(s\)/.test(k), "KPI clientes: " + k.slice(0, 120));
+ok(/Clientes Ativos 4/.test(k) && /1 novo\(s\) · 3 recorrente\(s\)/.test(k), "KPI clientes ativos: " + k.slice(0, 200));
+// Clientes Atendidos: Ana (2 atend.), Bia, Cris (pacote), Dani = 4 clientes, 5 atendimentos concluídos (cancelado fora)
+ok(/Clientes Atendidos 4/.test(k) && /5 atendimento\(s\) concluído\(s\) · 5 cliente\(s\) já atendidos no salão/.test(k), "KPI clientes que realizaram atendimento: " + k.slice(0, 200));
+ok(dec.cur.servedClients === 4 && dec.cur.apptCount === 5 && dec.cur.everServed === 5, "servedClients/apptCount/everServed: " + [dec.cur.servedClients, dec.cur.apptCount, dec.cur.everServed]);
 ok(/Gasto Médio por Cliente R\$ 212,50/.test(k) && /Frequência Média 1,3 visita\(s\)/.test(k) && /Concentração Top 10 100,0%/.test(k) && /Maior Cliente R\$ 580,00 Ana · 2 visita\(s\)/.test(k), "demais KPIs: " + k);
 const rows = [...$("tbl-top-clients").tBodies[0].rows];
 ok(rows.length === 4 && /Ana/.test(txt(rows[0])) && rows[0].querySelector(".fa-medal"), "tabela: Ana em 1º com medalha");
