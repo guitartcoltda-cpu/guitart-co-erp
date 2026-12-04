@@ -15,7 +15,8 @@
     desconto_consumo: "Desconto em consumo de insumo",
     parcelamento_venda: "Parcelamento acima de 3x",
     ajuste_ponto: "Ajuste de ponto",
-    parceria_split: "Alteração de divisão (Parceria)"
+    parceria_split: "Alteração de divisão (Parceria)",
+    ver_valores: "Investidor: ver valores"
   };
 
   function isAdmin() {
@@ -113,6 +114,12 @@
     // ATENDIMENTO CONCLUÍDO TRAVADO (19/11/2026): uma solicitação que altera
     // um atendimento já concluído (comissão ou divisão de Parceria) só pode
     // ser aprovada por usuário master — "Pode aprovar solicitações" não basta.
+    // PERFIL INVESTIDOR (04/12/2026): liberar a visão dos valores só pode ser
+    // aprovado por Administrador ("Pode aprovar solicitações" não basta).
+    if (a.type === "ver_valores" && !isAdmin()) {
+      if (global.Toast) global.Toast.show("Liberar os valores para o investidor só pode ser aprovado por um Administrador.", "danger", 6000);
+      return Promise.resolve({ ok: false, reason: "admin_only" });
+    }
     if (concludedApptLockedFor(a)) {
       if (global.Toast) global.Toast.show("Esta solicitação altera um atendimento já concluído: somente usuário master (Administrador) pode aprovar.", "danger", 6000);
       return Promise.resolve({ ok: false, reason: "concluded_locked" });

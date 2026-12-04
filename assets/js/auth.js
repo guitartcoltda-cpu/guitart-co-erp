@@ -54,6 +54,7 @@
   }
 
   var ALWAYS_ALLOWED_PAGES = ["instalar.html"];
+  var INVESTOR_BLOCKED_PAGES = ["configuracoes.html", "funcionarios.html", "ponto.html"];
 
   var CurrentUser = {
     get: function () {
@@ -123,6 +124,9 @@
       // Telas liberadas para qualquer usuário logado, fora do controle de Permissões
       // (hoje só "Instalar App": é só um guia de instalação, não lê nem grava dados).
       if (ALWAYS_ALLOWED_PAGES.indexOf(pageFile) !== -1) return true;
+      // Perfil Investidor (04/12/2026): nunca abre Configurações/Acessos,
+      // Funcionários (dados pessoais) nem Bater Ponto, mesmo se marcado.
+      if (session.role === "Investidor" && INVESTOR_BLOCKED_PAGES.indexOf(pageFile) !== -1) return false;
       var dbUser = global.DB ? DB.get("users", session.id) : null;
       var allowed = dbUser ? dbUser.allowedPages : session.allowedPages;
       if (!allowed || !Array.isArray(allowed)) return true;
@@ -134,6 +138,11 @@
     // granted zero screens.
     firstAllowedPage: function (dbUser) {
       var allowed = dbUser && Array.isArray(dbUser.allowedPages) ? dbUser.allowedPages : null;
+      var s = this.get();
+      if (s && s.role === "Investidor") {
+        var ok = (allowed || ["index.html"]).filter(function (p) { return INVESTOR_BLOCKED_PAGES.indexOf(p) === -1; });
+        return ok.length ? ok[0] : null;
+      }
       return allowed && allowed.length ? allowed[0] : null;
     }
   };

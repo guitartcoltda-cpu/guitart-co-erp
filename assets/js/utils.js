@@ -31,6 +31,8 @@
 
   var Utils = {
     fmtMoney: function (value) {
+      // Perfil Investidor: valores ocultos até um administrador liberar (ver Investor abaixo).
+      if (Investor.isMasked()) return Investor.MASK;
       var n = Number(value) || 0;
       return _fmtMoneyBRL.format(n);
     },
@@ -180,6 +182,10 @@
     },
 
     downloadFile: function (filename, content, mime) {
+      if (Investor.isMasked()) {
+        Toast.show("Para exportar, os valores precisam estar liberados por um administrador (toque no olho, no topo).", "warning", 5000);
+        return;
+      }
       var blob = new Blob([content], { type: mime || "text/plain;charset=utf-8" });
       var url = URL.createObjectURL(blob);
       var a = document.createElement("a");
@@ -998,6 +1004,92 @@
       return out;
     }
   };
+
+  // ================= PERFIL INVESTIDOR (04/12/2026) =================
+  // Pedido do João: o investidor (Nilson Junior) vê tudo do salão, mas não
+  // altera nada (bloqueio em db.js) e todos os valores em R$ ficam ocultos
+  // ("R$ ••••"), como o olho do app de banco. Ao tocar no olho, ele pede
+  // autorização: cria uma solicitação "Ver valores" (approvals, tipo
+  // ver_valores) que só um Administrador aprova. Aprovada, os valores ficam
+  // visíveis até 23h59 do mesmo dia; no dia seguinte, precisa pedir de novo.
+  // Ele pode voltar a esconder quando quiser (só neste navegador/aba).
+  // Fora do acesso dele: Configurações (inclui Acessos), Funcionários e Bater
+  // Ponto (dados pessoais) — ver BLOCKED_PAGES / auth.js — e selfies do ponto.
+  var INV_HIDE_KEY = "salaoErpInvestorHide";
+  var _invCache = null, _invIs = false, _invIsAt = 0;
+  function invLocalDate(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? "" : Utils.toISODate(d);
+  }
+  var Investor = {
+    ROLE: "Investidor",
+    MASK: "R$ ••••",
+    TYPE: "ver_valores",
+    BLOCKED_PAGES: ["configuracoes.html", "funcionarios.html", "ponto.html"],
+    user: function () {
+      var u = global.CurrentUser && global.CurrentUser.get ? global.CurrentUser.get() : null;
+      return u && u.role === Investor.ROLE ? u : null;
+    },
+    // fmtMoney chama isto milhares de vezes por tela: guarda a resposta por 2s
+    is: function () {
+      var now = Date.now();
+      if (_invIsAt && now - _invIsAt < 2000) return _invIs;
+      _invIs = !!Investor.user(); _invIsAt = now;
+      return _invIs;
+    },
+    myRequests: function () {
+      var u = Investor.user();
+      if (!u || !global.DB || !DB.find) return [];
+      return DB.find("approvals", function (a) { return a.type === Investor.TYPE && a.requestedBy === u.id; })
+        .sort(function (a, b) { return String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+    },
+    // Aprovação válida = aprovada HOJE (data local de quem aprovou/hoje).
+    approvalToday: function () {
+      var today = Utils.todayISO();
+      return Investor.myRequests().find(function (a) { return a.status === "aprovada" && invLocalDate(a.decidedAt) === today; }) || null;
+    },
+    pending: function () {
+      return Investor.myRequests().find(function (a) { return a.status === "pendente"; }) || null;
+    },
+    lastRejected: function () {
+      var today = Utils.todayISO();
+      return Investor.myRequests().find(function (a) { return a.status === "recusada" && invLocalDate(a.decidedAt) === today; }) || null;
+    },
+    hiddenByUser: function () {
+      try { return sessionStorage.getItem(INV_HIDE_KEY) === Utils.todayISO(); } catch (e) { return false; }
+    },
+    setHidden: function (v) {
+      try { if (v) sessionStorage.setItem(INV_HIDE_KEY, Utils.todayISO()); else sessionStorage.removeItem(INV_HIDE_KEY); } catch (e) {}
+      _invCache = null;
+    },
+    // "unlocked" = tem aprovação válida hoje; "revealed" = valores aparecendo agora.
+    state: function () {
+      if (!Investor.is()) return { investor: false, unlocked: true, revealed: true };
+      if (_invCache && _invCache.day === Utils.todayISO()) return _invCache;
+      var unlocked = !!Investor.approvalToday();
+      var st = { investor: true, day: Utils.todayISO(), unlocked: unlocked, revealed: unlocked && !Investor.hiddenByUser() };
+      // só guarda depois que os dados do banco chegaram (antes disso as solicitações ainda não estão no cache)
+      if (global.DB && DB._readyDone) _invCache = st;
+      return st;
+    },
+    isMasked: function () {
+      try { return Investor.is() && !Investor.state().revealed; } catch (e) { return false; }
+    },
+    resetCache: function () { _invCache = null; },
+    request: function () {
+      var u = Investor.user();
+      if (!u) return null;
+      var name = (u.firstName + " " + (u.lastName || "")).trim();
+      var summary = name + " (Investidor) pediu para ver os valores do sistema em " + Utils.fmtDate(Utils.todayISO()) + " — liberado até 23h59 de hoje se aprovado";
+      if (global.Approvals && Approvals.request) return Approvals.request(Investor.TYPE, summary, { date: Utils.todayISO(), userId: u.id });
+      var rec = DB.insert("approvals", { type: Investor.TYPE, status: "pendente", summary: summary, payload: { date: Utils.todayISO(), userId: u.id }, requestedBy: u.id, requestedByName: name });
+      DB.log("Aprovação", "Solicitou: " + summary);
+      return rec;
+    }
+  };
+  global.Investor = Investor;
+  if (global.DB && DB.ready && DB.ready.then) DB.ready.then(function () { DB._readyDone = true; _invCache = null; });
 
   // ---------------- Toast ----------------
   var Toast = {

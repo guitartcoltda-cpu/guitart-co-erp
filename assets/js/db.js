@@ -1084,13 +1084,51 @@
   }
   // true = a gravação NÃO deve acontecer. `fallback` é o que a função devolve
   // quando a recusa é silenciosa (rotina de fundo, login).
-  function writeLocked() {
+  // PERFIL INVESTIDOR (04/12/2026, pedido do João): o investidor vê tudo,
+  // mas não grava nada. Única exceção: pedir autorização para ver os valores
+  // (approvals tipo "ver_valores") e trocar a própria senha. Qualquer outra
+  // gravação é recusada aqui, no ponto por onde todas passam — mesmo que
+  // algum botão de editar tenha ficado visível na tela.
+  var INVESTOR_ROLE = "Investidor";
+  var INVESTOR_SELF_FIELDS = ["password", "resetCode", "resetCodeExpiresAt", "resetCodeAttempts", "lastLoginAt", "lastSeenAt"];
+  var _lastInvestorWarn = 0, _lastLockInvestor = false;
+  function investorUser() {
+    try {
+      var u = global.CurrentUser && global.CurrentUser.get ? global.CurrentUser.get() : null;
+      return u && u.role === INVESTOR_ROLE ? u : null;
+    } catch (e) { return null; }
+  }
+  function investorBlocked(ctx) {
+    var u = investorUser();
+    if (!u) return false;
+    if (ctx && ctx.op === "insert" && ctx.table === "approvals" && ctx.record && ctx.record.type === "ver_valores") return false;
+    if (ctx && ctx.op === "update" && ctx.table === "users" && ctx.id === u.id && ctx.patch &&
+        Object.keys(ctx.patch).every(function (k) { return INVESTOR_SELF_FIELDS.indexOf(k) !== -1; })) return false;
+    return true;
+  }
+  function investorError() {
+    var e = new Error("Perfil Investidor: somente visualização. Nada foi alterado.");
+    e.name = "InvestorReadOnlyError";
+    e.investorReadOnly = true;
+    return e;
+  }
+  function writeLocked(ctx) {
+    _lastLockInvestor = false;
+    if (investorBlocked(ctx)) {
+      _lastLockInvestor = true;
+      var now = Date.now();
+      if (now - _lastGesture < GESTURE_MS && now - _lastInvestorWarn > 4000) {
+        _lastInvestorWarn = now;
+        if (global.Toast) global.Toast.show("Perfil Investidor: somente visualização. Para alterar algo, fale com um administrador.", "warning", 5000);
+      }
+      return true;
+    }
     if (!_offline || !OFFLINE_LOCK) return false; // modo padrão: aceita e guarda na fila do aparelho
     warnBlocked();
     return true;
   }
   function refuse(fallback) {
-    if (!_bootLight && Date.now() - _lastGesture < GESTURE_MS) throw offlineError();
+    if (!_bootLight && Date.now() - _lastGesture < GESTURE_MS) throw (_lastLockInvestor ? investorError() : offlineError());
     return fallback;
   }
   ui(function (doc) {
@@ -1992,7 +2030,7 @@
     },
 
     insert: function (table, record) {
-      if (writeLocked()) return refuse(record);
+      if (writeLocked({ op: "insert", table: table, record: record })) return refuse(record);
       var db = load();
       if (!record.id) record.id = uid(table.slice(0, 3));
       record.createdAt = record.createdAt || nowISO();
@@ -2186,7 +2224,7 @@
     },
 
     update: function (table, id, patch) {
-      if (writeLocked()) return refuse(null);
+      if (writeLocked({ op: "update", table: table, id: id, patch: patch })) return refuse(null);
       var db = load();
       var idx = (db[table] || []).findIndex(function (r) { return r.id === id; });
       if (idx === -1) return null;
@@ -2375,7 +2413,8 @@
 
     // Carrega (sob demanda) a selfie das marcações de ponto informadas —
     // ver BOOT_VIEW e hydrateSelfies. Devolve Promise<ids carregados>.
-    hydrateSelfies: function (ids) { return hydrateSelfies(ids); },
+    hydrateSelfies: function (ids) { return investorUser() ? Promise.resolve([]) : hydrateSelfies(ids); }, // investidor não vê selfies (LGPD)
+    isInvestor: function () { return !!investorUser(); },
 
     importJSON: function (jsonStr) {
       if (writeLocked()) return refuse(undefined);

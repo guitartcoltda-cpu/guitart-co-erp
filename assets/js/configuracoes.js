@@ -175,7 +175,7 @@
   }
 
   // ---------------- Acessos (users) ----------------
-  var ROLE_OPTIONS = ["Administrador", "Gerente", "Financeiro", "Recepcionista", "Profissional", "Desenvolvedor"];
+  var ROLE_OPTIONS = ["Administrador", "Gerente", "Financeiro", "Recepcionista", "Profissional", "Investidor", "Desenvolvedor"];
   var usersSortState = { field: null, dir: "asc" };
   var USERS_SORT_GETTERS = {
     name: function (u) { return u.firstName + " " + u.lastName; },
@@ -1037,7 +1037,7 @@
         // virou assíncrono; ver comentário em approvals.js.
         function doApprove() {
           Approvals.approve(id, handler).then(function (result) {
-            if (!result.ok && (result.reason === "period_locked" || result.reason === "concluded_locked")) { /* aviso já mostrado (mês fechado por folha publicada / atendimento concluído só para master) */ }
+            if (!result.ok && (result.reason === "period_locked" || result.reason === "concluded_locked" || result.reason === "admin_only")) { /* aviso já mostrado (mês fechado por folha publicada / atendimento concluído só para master) */ }
             else if (!result.ok) { Toast.show("Esta solicitação já tinha sido decidida por outra pessoa — a lista foi atualizada.", "danger", 4500); }
             else { Toast.show("Solicitação aprovada", "success"); }
             renderApprovals();

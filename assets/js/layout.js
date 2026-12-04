@@ -119,6 +119,7 @@
           '<div class="topbar-sub">' + (meta.subtitle || today) + '</div></div>' +
         '</div>' +
         '<div class="topbar-right">' +
+          investorEyeHtml() +
           '<div id="approvals-badge-slot"></div>' +
           '<span data-pwa-install-slot="topbar"></span>' +
           '<button type="button" class="btn btn-icon btn-ghost" id="btn-theme-toggle" title="' + themeTitle + '" aria-label="' + themeTitle + '"><i class="fa-solid ' + themeIcon + '"></i></button>' +
@@ -136,6 +137,100 @@
         '</div>' +
       '</header>'
     );
+  }
+
+  // ================= PERFIL INVESTIDOR (04/12/2026) =================
+  // Olho no topo (como app de banco): valores em R$ ocultos até um
+  // Administrador aprovar o pedido do investidor; aprovado, ficam visíveis
+  // até 23h59 do dia. Ver Investor em utils.js e o bloqueio de gravação em db.js.
+  function investorEyeHtml() {
+    if (!global.Investor || !Investor.is()) return "";
+    var st = Investor.state();
+    var pend = !st.unlocked && Investor.pending();
+    var icon = st.revealed ? "fa-eye" : "fa-eye-slash";
+    var label = st.revealed ? "Ocultar valores" : (st.unlocked ? "Mostrar valores" : (pend ? "Aguardando liberação" : "Ver valores"));
+    var title = st.revealed ? "Valores visíveis até 23h59 de hoje. Toque para esconder." :
+      (st.unlocked ? "Liberado hoje. Toque para mostrar." : (pend ? "Pedido enviado: aguardando um administrador aprovar." : "Valores ocultos. Toque para pedir autorização a um administrador."));
+    return '<span class="inv-badge" title="Perfil Investidor: somente visualização"><i class="fa-solid fa-lock"></i><span class="inv-badge-text"> Somente visualização</span></span>' +
+      '<button type="button" class="btn btn-sm btn-ghost inv-eye' + (pend ? " inv-eye-pending" : "") + '" id="btn-inv-eye" title="' + title + '" aria-label="' + title + '">' +
+      '<i class="fa-solid ' + icon + '"></i><span class="inv-eye-text"> ' + label + '</span></button>';
+  }
+
+  var _invPollTimer = null;
+  function investorReload(msg) {
+    if (msg) { try { sessionStorage.setItem("salaoErpInvestorMsg", msg); } catch (e) {} }
+    location.reload();
+  }
+  // Confere no servidor se o pedido pendente já foi decidido.
+  function investorCheckPending(silent) {
+    var pend = Investor.pending();
+    if (!pend || !DB.fetchFresh) return Promise.resolve(null);
+    return DB.fetchFresh("approvals", pend.id).then(function (fresh) {
+      if (!fresh || fresh.status === "pendente") return fresh;
+      var p = DB.refresh ? DB.refresh(["approvals"], { withCount: false }) : Promise.resolve();
+      return Promise.resolve(p).catch(function () {}).then(function () {
+        if (DB.clearBootCache) DB.clearBootCache(); // a próxima abertura busca as solicitações no servidor
+        Investor.resetCache();
+        if (fresh.status === "aprovada") { Investor.setHidden(false); investorReload("Valores liberados por " + (fresh.decidedByName || "um administrador") + " até 23h59 de hoje."); }
+        else investorReload("Seu pedido para ver os valores foi recusado" + (fresh.rejectReason ? ": " + fresh.rejectReason : "") + ".");
+        return fresh;
+      });
+    });
+  }
+  function investorEyeClick() {
+    var st = Investor.state();
+    if (st.revealed) { Investor.setHidden(true); investorReload(); return; }
+    if (st.unlocked) { Investor.setHidden(false); investorReload(); return; }
+    var pend = Investor.pending();
+    if (pend) {
+      investorCheckPending().then(function (fresh) {
+        if (!fresh || fresh.status === "pendente") {
+          Toast.show("Seu pedido já foi enviado às " + new Date(pend.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". Aguardando um administrador aprovar.", "info", 5000);
+        }
+      });
+      return;
+    }
+    var rej = Investor.lastRejected();
+    Modal.open({
+      title: "Ver valores",
+      bodyHtml: '<p>Os valores do salão ficam ocultos no perfil Investidor. Para vê-los, um <b>administrador</b> precisa aprovar o seu pedido.</p>' +
+        '<p class="small text-muted">Aprovado, os valores ficam visíveis até 23h59 de hoje. Você pode esconder de novo quando quiser. O pedido e a aprovação ficam registrados no Log de Atividade.</p>' +
+        (rej ? '<p class="small text-danger">Um pedido de hoje foi recusado' + (rej.rejectReason ? ': ' + Utils.escapeHtml(rej.rejectReason) : '') + '.</p>' : ''),
+      footHtml: '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="inv-req-btn" data-investor-ok><i class="fa-solid fa-paper-plane"></i> Pedir autorização</button>',
+      onMount: function (box) {
+        box.querySelector("#inv-req-btn").addEventListener("click", function () {
+          try { Investor.request(); } catch (e) { Toast.show("Não foi possível enviar o pedido. Tente de novo.", "danger"); return; }
+          Modal.close();
+          Investor.resetCache();
+          Toast.show("Pedido enviado. Assim que um administrador aprovar, os valores aparecem.", "success", 5000);
+          var eye = document.getElementById("btn-inv-eye");
+          if (eye) { eye.classList.add("inv-eye-pending"); var tx = eye.querySelector(".inv-eye-text"); if (tx) tx.textContent = " Aguardando liberação"; }
+        });
+      }
+    });
+  }
+  function wireInvestor() {
+    if (!global.Investor || !Investor.is()) return;
+    document.body.classList.add("role-investidor");
+    var eye = document.getElementById("btn-inv-eye");
+    if (eye) eye.addEventListener("click", investorEyeClick);
+    // tocar num valor oculto também abre o pedido
+    document.addEventListener("click", function (e) {
+      if (!Investor.isMasked() || (e.target.closest && e.target.closest("#btn-inv-eye, .modal-box"))) return;
+      var el = e.target;
+      if (el && el.textContent && el.textContent.length < 60 && el.textContent.indexOf("••••") !== -1) investorEyeClick();
+    });
+    try {
+      var msg = sessionStorage.getItem("salaoErpInvestorMsg");
+      if (msg) { sessionStorage.removeItem("salaoErpInvestorMsg"); setTimeout(function () { Toast.show(msg, /recusado/.test(msg) ? "danger" : "success", 6000); }, 400); }
+    } catch (e) {}
+    // a cada 30s: pedido decidido? virou o dia (liberação expirou)?
+    if (_invPollTimer) clearInterval(_invPollTimer);
+    var dayAtLoad = Utils.todayISO();
+    _invPollTimer = setInterval(function () {
+      if (Utils.todayISO() !== dayAtLoad) { Investor.resetCache(); investorReload(); return; }
+      if (document.visibilityState === "visible" && Investor.pending()) investorCheckPending();
+    }, 30000);
   }
 
   function render() {
@@ -156,7 +251,9 @@
     // de "automático" sem um servidor rodando com o navegador fechado. A
     // tela de Notificações WhatsApp só passa a acompanhar o que já foi
     // gerado (ver notificacoes-page.js).
-    if (global.Notificacoes) global.Notificacoes.syncThrottled();
+    // (investidor não gera notificações: é somente visualização)
+    if (global.Notificacoes && !(global.Investor && Investor.is())) global.Notificacoes.syncThrottled();
+    wireInvestor();
 
     var logoutBtn = document.getElementById("btn-logout");
     if (logoutBtn) {
@@ -323,7 +420,7 @@
         '<input type="password" id="cp-confirm" inputmode="numeric" autocomplete="new-password"></div>';
     var foot =
       '<button class="btn btn-secondary" data-close-modal>Cancelar</button>' +
-      '<button class="btn btn-primary" id="cp-save-btn">Salvar nova senha</button>';
+      '<button class="btn btn-primary" id="cp-save-btn" data-investor-ok>Salvar nova senha</button>';
     var box = Modal.open({ title: "Alterar senha", bodyHtml: body, footHtml: foot });
 
     var curInput = box.querySelector("#cp-current");
@@ -668,7 +765,10 @@
     // 26/11/2026: por padrão o sistema NÃO bloqueia mais botões quando o servidor
     // cai (as alterações ficam guardadas no aparelho — ver db.js, OFFLINE_LOCK).
     // Só bloqueia no modo de trava; sem DB.writesLocked (versão antiga), usa isOffline.
+    // Perfil Investidor (04/12/2026): mesma trava de "só consulta", sempre ligada.
+    function investorMode() { return !!(global.Investor && global.Investor.is && global.Investor.is()); }
     function isOffline() {
+      if (investorMode()) return true;
       if (!global.DB) return false;
       if (typeof global.DB.writesLocked === "function") return !!global.DB.writesLocked();
       return !!(global.DB.isOffline && global.DB.isOffline());
@@ -677,6 +777,7 @@
     function isWriteControl(el) {
       if (!el || el.nodeType !== 1) return false;
       if (el.closest("[data-offline-ok], #salao-offline-bar")) return false;
+      if (el.closest("[data-investor-ok], #btn-inv-eye") && investorMode()) return false;
       if (el.matches("input[type=file]") || (el.tagName === "LABEL" && el.querySelector("input[type=file]"))) return true;
       if (el.matches(WRITE_ATTR)) return true;
       if (el.hasAttribute("data-close-modal")) return false;
@@ -720,7 +821,10 @@
         if (!el || !isWriteControl(el)) return;
         ev.preventDefault();
         ev.stopImmediatePropagation();
-        if (global.Toast) global.Toast.show("Sem conexão — o sistema está só para consulta. Aguarde a internet voltar para alterar.", "danger");
+        if (global.Toast) {
+          if (investorMode()) global.Toast.show("Perfil Investidor: somente visualização. Para alterar algo, fale com um administrador.", "warning", 5000);
+          else global.Toast.show("Sem conexão — o sistema está só para consulta. Aguarde a internet voltar para alterar.", "danger");
+        }
       }, true);
       global.addEventListener("salao:connection", sync);
       sync();

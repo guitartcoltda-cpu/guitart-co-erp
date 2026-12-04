@@ -42,6 +42,14 @@
     return String(Math.round(n));
   }
 
+  // Perfil Investidor (04/12/2026): com os valores ocultos, o eixo de um
+  // gráfico em R$ também fica oculto (o tooltip já sai mascarado pelo Utils.fmtMoney).
+  function axisMasked(opts) {
+    try {
+      return !!(global.Investor && Investor.isMasked() && opts && opts.valueFormatter && String(opts.valueFormatter(1)).indexOf("••") !== -1);
+    } catch (e) { return false; }
+  }
+
   function niceMax(v) {
     if (v <= 0) return 10;
     var mag = Math.pow(10, Math.floor(Math.log10(v)));
@@ -128,7 +136,7 @@
         var y = padT + plotH - (val / top) * plotH;
         svg.appendChild(svgEl("line", { x1: padL, x2: W - padR, y1: y, y2: y, stroke: gridColor(), "stroke-width": 1 }));
         var lbl = svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", "font-size": 10.5, fill: inkMuted() });
-        lbl.textContent = fmtCompact(val);
+        lbl.textContent = axisMasked(opts) ? "•••" : fmtCompact(val);
         svg.appendChild(lbl);
       }
 
@@ -205,7 +213,7 @@
         var y = padT + plotH - ((val - bottom) / (top - bottom)) * plotH;
         svg.appendChild(svgEl("line", { x1: padL, x2: W - padR, y1: y, y2: y, stroke: gridColor(), "stroke-width": 1 }));
         var lbl = svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", "font-size": 10.5, fill: inkMuted() });
-        lbl.textContent = fmtCompact(val);
+        lbl.textContent = axisMasked(opts) ? "•••" : fmtCompact(val);
         svg.appendChild(lbl);
       }
 
