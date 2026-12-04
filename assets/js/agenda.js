@@ -830,9 +830,9 @@
     var colsHtml = cols.map(function (e) {
       var empAppts = dayAppts.filter(function (a) { return a.employeeId === e.id; });
       var empOcc = dayOcc.filter(function (o) { return o.employeeId === e.id; });
-      var overlapLayout = computeOverlapLayout(empAppts, services);
+      var overlapLayout = computeOverlapLayout(empAppts, services, empOcc);
       var blocksHtml = empAppts.map(function (a) { return apptBlockHtml(a, services, clients, employees, overlapLayout[a.id]); }).join("") +
-        empOcc.map(function (o) { return occBlockHtml(o); }).join("");
+        empOcc.map(function (o) { return occBlockHtml(o, overlapLayout["occ:" + o.id]); }).join("");
       return '<div class="cal-col" data-employee="' + e.id + '" style="height:' + totalHeight + 'px;background-size:100% ' + hourPx + 'px;">' + blocksHtml + '</div>';
     }).join("");
 
@@ -884,13 +884,21 @@
   // usou) sempre que não sobra nenhum agendamento aberto — cada novo grupo
   // reinicia a contagem de lanes do zero. O resultado {lane, lanes} de cada
   // agendamento é usado por apptBlockHtml para desenhá-los lado a lado.
-  function computeOverlapLayout(empAppts, services) {
+  // 05/12/2026 (relato do João): ocorrências (Ausência Médica, bloqueio etc.)
+  // também entram no cálculo. Antes o bloco da ocorrência era desenhado com a
+  // largura toda, POR CIMA de qualquer agendamento marcado no mesmo horário
+  // — o agendamento sumia da agenda. Agora ocorrência e agendamentos que se
+  // cruzam ficam lado a lado (a ocorrência na 1ª faixa).
+  function computeOverlapLayout(empAppts, services, empOcc) {
     var items = empAppts.map(function (a) {
       var s = services.find(function (x) { return x.id === a.serviceId; });
       var start = timeToMin(a.time);
       var dur = Math.max(apptDurationMin(a, s), 1);
-      return { appt: a, start: start, end: start + dur };
-    }).sort(function (x, y) { return x.start - y.start || x.end - y.end; });
+      return { appt: a, key: a.id, occ: false, start: start, end: start + dur };
+    }).concat((empOcc || []).map(function (o) {
+      var start = timeToMin(o.startTime), end = timeToMin(o.endTime);
+      return { appt: o, key: "occ:" + o.id, occ: true, start: start, end: Math.max(end, start + 1) };
+    })).sort(function (x, y) { return x.start - y.start || (y.occ - x.occ) || x.end - y.end; });
 
     var layout = {};
     var active = []; // { end, lane } dos agendamentos ainda "abertos" no grupo atual
@@ -900,7 +908,7 @@
     function closeGroup() {
       if (!group.length) return;
       var lanes = groupMaxLane + 1;
-      group.forEach(function (it) { layout[it.appt.id].lanes = lanes; });
+      group.forEach(function (it) { layout[it.key].lanes = lanes; });
       group = [];
       groupMaxLane = 0;
     }
@@ -912,7 +920,7 @@
       active.forEach(function (x) { usedLanes[x.lane] = true; });
       var lane = 0;
       while (usedLanes[lane]) lane++;
-      layout[it.appt.id] = { lane: lane, lanes: 1 };
+      layout[it.key] = { lane: lane, lanes: 1 };
       groupMaxLane = Math.max(groupMaxLane, lane);
       active.push({ end: it.end, lane: lane });
       group.push(it);
@@ -952,11 +960,17 @@
     '</div>';
   }
 
-  function occBlockHtml(o) {
+  function occBlockHtml(o, layoutInfo) {
     var startMin = timeToMin(o.startTime), endMin = timeToMin(o.endTime);
     var top = Math.round((startMin - GRID_START_MIN) * PX_PER_MIN);
     var height = Math.max(Math.round((endMin - startMin) * PX_PER_MIN), 24);
-    return '<div class="cal-occ-block" style="top:' + top + 'px;height:' + height + 'px;" data-occ-id="' + o.id + '">' +
+    var lanes = (layoutInfo && layoutInfo.lanes) || 1;
+    var posStyle = "";
+    if (lanes > 1) {
+      posStyle = "left:calc(3px + (100% - 6px) * " + layoutInfo.lane + " / " + lanes + ");" +
+        "width:calc((100% - 6px) / " + lanes + " - 3px);right:auto;";
+    }
+    return '<div class="cal-occ-block" style="top:' + top + 'px;height:' + height + 'px;' + posStyle + '" data-occ-id="' + o.id + '" title="' + Utils.escapeHtml((o.type || "Ausência") + " " + o.startTime + "–" + o.endTime + (o.note ? " — " + o.note : "")) + '">' +
       '<div class="cb-time">' + o.startTime + '–' + o.endTime + (o.attachment ? ' <i class="fa-solid fa-paperclip" title="Com anexo"></i>' : '') + '</div>' +
       '<div class="cb-title"><i class="fa-solid fa-ban"></i> ' + Utils.escapeHtml(o.type || "Ausência") + '</div>' +
       (o.note ? '<div class="cb-meta">' + Utils.escapeHtml(o.note) + '</div>' : '') +
