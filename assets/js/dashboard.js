@@ -11,6 +11,8 @@
       label: "Período",
       onChange: function (range) { renderDashboard(range); }
     });
+    // Ranking de Clientes (04/12/2026) — ver assets/js/dashboard-clientes.js.
+    if (window.DashClientes) DashClientes.wire(function () { return pfCtrl.getRange(); });
     renderDashboard(pfCtrl.getRange());
     // Atualização ao vivo (ver LiveRefresh em layout.js).
     if (window.LiveRefresh) window.LiveRefresh.register(function () { renderDashboard(pfCtrl.getRange()); }, { hot: ["transactions", "appointments"], cold: ["employees", "clients", "products", "categories", "services"] });
@@ -303,6 +305,11 @@
       valueFormatter: function (v) { return Utils.fmtMoney(v); },
       emptyMessage: "Sem atendimentos concluídos no período"
     });
+
+    // Clientes: KPIs + ranking dos que mais gastam (período selecionado)
+    if (window.DashClientes) {
+      try { DashClientes.render(range); } catch (e) { if (window.console) console.error("Ranking de clientes", e); }
+    }
 
     // Payment methods breakdown (selected period)
     var pmEl = document.getElementById("payment-methods");
