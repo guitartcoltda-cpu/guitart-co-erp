@@ -104,8 +104,57 @@ d.querySelectorAll("[data-close-modal]").forEach(b => b.click());
 // CSV
 $("cli-rank-export").click();
 ok(/"Posição";"Cliente";"Total gasto"/.test(csv) && /"1";"Ana";"580";"68,24";"2"/.test(csv), "CSV: " + csv.split("\n")[1]);
+// ---- pop-up de detalhe de cada KPI (ícone ⓘ) ----
+DC.render({ start: "2026-12-01", end: "2026-12-04" });
+const card = key => d.querySelector('[data-cli-kpi="' + key + '"]');
+const box = () => d.querySelector(".modal-box");
+ok(["atendidos", "ativos", "gasto", "frequencia", "top10", "maior"].every(card), "todos os 6 KPIs são clicáveis");
+ok(d.querySelectorAll("[data-cli-kpi-info]").length === 6 && /clique para ver os detalhes/.test(d.querySelector('[data-cli-kpi-info="atendidos"]').title), "ícone ⓘ com dica de clique");
+d.querySelector('[data-cli-kpi-info="atendidos"]').click(); // clique no ícone sobe para o quadro
+let bt = txt(box());
+ok(/Clientes Atendidos — 01\/12\/2026 a 04\/12\/2026/.test(bt), "atendidos: título com o período: " + bt.slice(0, 80));
+ok(/Clientes atendidos 4 Período anterior \(27\/11\/2026 a 30\/11\/2026\): 0/.test(bt) && /Atendimentos concluídos 5/.test(bt), "atendidos: resumo e comparação: " + bt.slice(0, 400));
+ok(/1 Ana 2 02\/12\/2026/.test(bt) && /Total 5/.test(bt) && box().querySelectorAll("tbody tr").length === 4, "atendidos: Ana com 2 atendimentos no topo, total 5: " + bt);
+// abrir o cliente e voltar
+box().querySelector('.cli-kpi-client[data-client="ana"]').click();
+ok(/Ana — 01\/12\/2026/.test(txt(box())) && d.getElementById("cli-detail-back"), "clicar no cliente abre o extrato com Voltar");
+d.getElementById("cli-detail-back").click();
+ok(/Clientes Atendidos —/.test(txt(box())), "Voltar retorna ao pop-up do KPI");
+d.querySelector("[data-close-modal]").click();
+ok(!box(), "fecha");
+
+card("ativos").click(); bt = txt(box());
+ok(/Clientes ativos 4/.test(bt) && /Novos 1/.test(bt) && /Recorrentes 3/.test(bt) && /Só compraram \/ pagaram 0/.test(bt), "ativos: resumo: " + bt.slice(0, 300));
+ok(/Ana Novo 2 R\$ 580,00 02\/12\/2026/.test(bt) && /Bia Recorrente 1 R\$ 150,00/.test(bt), "ativos: lista com situação: " + bt);
+d.querySelector("[data-close-modal]").click();
+
+card("gasto").click(); bt = txt(box());
+ok(/Total gasto pelos clientes R\$ 850,00/.test(bt) && /÷ Clientes ativos 4/.test(bt) && /= Gasto médio R\$ 212,50/.test(bt), "gasto: conta aparece: " + bt.slice(0, 300));
+ok(/Na média ou acima 1 cliente\(s\) 68,2% do total gasto/.test(bt), "gasto: acima da média");
+ok(/Ana R\$ 580,00 \+R\$ 367,50/.test(bt) && /Cris R\$ 0,00 −R\$ 212,50/.test(bt), "gasto: diferença para a média: " + bt);
+ok(/Sem valor pago \(pacote já pago \/ Parceria\) 1 25,0%/.test(bt) && /Acima de R\$ 600/.test(bt) === false, "gasto: faixas: " + bt);
+d.querySelector("[data-close-modal]").click();
+
+card("frequencia").click(); bt = txt(box());
+ok(/Visitas no período 5/.test(bt) && /= Frequência média 1,3 visita\(s\)/.test(bt) && /Voltaram no período 1 cliente\(s\) 25,0%/.test(bt), "frequência: resumo: " + bt.slice(0, 300));
+ok(/1 visita 3 75,0%/.test(bt) && /2 visitas 1 25,0%/.test(bt), "frequência: distribuição: " + bt);
+d.querySelector("[data-close-modal]").click();
+
+card("top10").click(); bt = txt(box());
+ok(/Top 10 gastaram R\$ 850,00 100,0% do total/.test(bt) && /Demais clientes R\$ 0,00 0 cliente/.test(bt), "top10: resumo: " + bt.slice(0, 300));
+ok(/1º Ana R\$ 580,00 68,2% 68,2%/.test(bt) && /2º Bia R\$ 150,00 17,6% 85,9%/.test(bt), "top10: % e % acumulado: " + bt);
+d.querySelector("[data-close-modal]").click();
+
+card("maior").click();
+ok(/Ana — 01\/12\/2026/.test(txt(box())) && !d.getElementById("cli-detail-back"), "maior cliente: abre o extrato do cliente");
+d.querySelector("[data-close-modal]").click();
+
 // período sem movimento
 DC.render({ start: "2027-01-01", end: "2027-01-31" });
+ok(!card("maior"), "sem movimento: Maior Cliente não clicável");
+card("atendidos").click();
+ok(/Nenhum cliente com movimento/.test(txt(box())), "sem movimento: pop-up avisa");
+d.querySelector("[data-close-modal]").click();
 ok(/Nenhum cliente com movimento/.test(txt($("tbl-top-clients"))), "período vazio: mensagem");
 
 ok(errors.length === 0, "sem erros: " + errors.join(" | "));
