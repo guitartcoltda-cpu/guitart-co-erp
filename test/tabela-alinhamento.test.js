@@ -37,6 +37,13 @@ const al = el => w.getComputedStyle(el).textAlign;
   d.getElementById("t2").innerHTML = '<thead><tr><th>Cliente</th><th>Valor</th></tr></thead><tbody><tr><td>Bia</td><td class="text-right">R$ 5,00</td></tr></tbody>';
   await wait(300);
   ok(al(d.getElementById("t2").tHead.rows[0].cells[1]) === "right", "tabela redesenhada: título acompanha de novo");
+  // tabela solta (ex.: dentro de um pop-up) ganha a caixa de rolagem
+  ok(d.getElementById("t2").parentElement.classList.contains("table-wrap"), "tabela solta é embrulhada na caixa de rolagem");
+  d.getElementById("app").insertAdjacentHTML("beforeend", '<div class="modal-body" id="mb"><table class="data-table" id="t3" style="margin-bottom:16px;"><thead><tr><th>Faixa</th><th>Clientes</th></tr></thead><tbody><tr><td>Até 100</td><td class="text-right">40</td></tr></tbody></table></div>');
+  await wait(300);
+  const t3 = d.getElementById("t3");
+  ok(t3.parentElement.classList.contains("table-wrap") && t3.parentElement.parentElement.id === "mb" && t3.parentElement.style.marginBottom === "16px", "pop-up: tabela dentro da caixa, espaçamento preservado");
+  ok(d.querySelectorAll("#t1").length === 1 && d.getElementById("t1").parentElement.parentElement.id === "app", "tabela já embrulhada não muda");
   console.log("\n" + passed + " passaram, " + failed + " falharam");
   process.exit(failed ? 1 : 0);
 })();
