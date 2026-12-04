@@ -55,6 +55,13 @@
   /* Pagamentos realizados + situação de cada item (03/12/2026) */
   .ec-pay-detail > td { background: var(--gray-50); padding: 8px 16px 14px; }
   .ec-pay-items-tbl { margin: 0; }
+  /* Consolidado (04/12/2026) */
+  .ec-cons-tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .ec-cons-tbl td { padding: 9px 4px; border-bottom: 1px solid var(--border-color); }
+  .ec-cons-tbl td:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ec-cons-tbl tr.ec-cons-total td { font-weight: 800; border-top: 2px solid var(--border-color); }
+  .ec-cons-tbl tr.ec-cons-saldo td { font-weight: 800; font-size: 15px; border-bottom: none; }
+  .ec-cons-tbl .ec-cons-note { font-size: 12px; color: var(--gray-500); }
   .ec-pay-items-tbl th, .ec-pay-items-tbl td { font-size: 12.5px; padding: 6px 10px; }
 </style>
 </head>
@@ -95,8 +102,13 @@
           </div>
         </div>
 
+        <!-- Visão consolidada (04/12/2026): resumo do período; o detalhamento
+             fica no "analítico", aberto pelo botão. -->
+        <div class="card mb-16" id="ec-consolidated"></div>
+
         <div class="card mb-16" id="ec-payments"></div>
 
+        <div id="ec-analytic" style="display:none;">
         <div class="card mb-16">
           <div class="card-header"><div><h3>Comissão por Serviço</h3><div class="card-header-sub">Quanto cada tipo de serviço representou no total</div></div></div>
           <div class="card-body"><div id="chart-ec-services"></div></div>
@@ -122,6 +134,7 @@
 
         <div class="card mb-16" id="ec-bonus" style="display:none;"></div>
         <div class="card" id="ec-tips" style="display:none;"></div>
+        </div>
 
       </main>
     </div>
