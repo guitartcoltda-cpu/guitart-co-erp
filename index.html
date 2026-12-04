@@ -83,6 +83,23 @@
           <div class="kpi-grid" id="agenda-kpi-grid"></div>
         </div>
 
+        <!-- Clientes: indicadores + ranking dos que mais gastam (04/12/2026) -->
+        <div class="mt-16">
+          <div style="font-size:14.5px;font-weight:700;color:var(--gray-800);margin-bottom:10px;">Clientes</div>
+          <div class="kpi-grid" id="cli-kpi-grid"></div>
+          <div class="card mt-16">
+            <div class="card-header">
+              <div><h3><i class="fa-solid fa-ranking-star" style="color:#d4a017;margin-right:8px;"></i>Ranking de Clientes</h3><div class="card-header-sub" id="cli-rank-sub">Quem mais gastou no período</div></div>
+              <div class="flex gap-6">
+                <button type="button" class="btn btn-sm btn-secondary" id="cli-rank-more" style="display:none;">Ver Top 50</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="cli-rank-export" title="Exportar o ranking completo do período em CSV"><i class="fa-solid fa-file-csv"></i> CSV</button>
+              </div>
+            </div>
+            <div class="table-wrap"><table class="data-table" id="tbl-top-clients"></table></div>
+            <div class="card-body small text-muted" style="padding-top:8px;">Gasto = receitas pagas vinculadas ao cliente (serviços, produtos e pacotes; gorjetas ficam de fora) + atendimentos do histórico importado de antes do sistema, pelo valor do serviço. Clique num cliente para ver o extrato dele no período.</div>
+          </div>
+        </div>
+
         <div class="mt-16">
           <div class="card card-alert-attention">
             <div class="card-header">
@@ -149,6 +166,7 @@
   <script src="assets/js/layout.js"></script>
   <script src="assets/js/charts.js"></script>
   <script src="assets/js/period-filter.js"></script>
+  <script src="assets/js/dashboard-clientes.js"></script>
   <script src="assets/js/dashboard.js"></script>
 </body>
 </html>
