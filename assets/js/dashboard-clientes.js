@@ -279,7 +279,7 @@
       (list.length > KPI_MAX_ROWS ? '<tr><td colspan="9" class="small text-muted">Mostrando ' + KPI_MAX_ROWS + ' de ' + list.length + ' clientes. A lista completa sai no botão Exportar do ranking.</td></tr>' : '');
   }
   function table(head, bodyRows, foot) {
-    return '<div class="table-wrap" style="max-height:55vh;overflow:auto;"><table class="data-table"><thead><tr>' + head + '</tr></thead><tbody>' + bodyRows + '</tbody>' +
+    return '<div class="table-wrap"><table class="data-table"><thead><tr>' + head + '</tr></thead><tbody>' + bodyRows + '</tbody>' +
       (foot ? '<tfoot><tr>' + foot + '</tr></tfoot>' : '') + '</table></div>';
   }
   function distTable(groups, total, valueLabel) {

@@ -1335,9 +1335,43 @@
     updateTableScrollHint(wrap);
   }
 
+  // ---- Cabeçalho alinhado com os valores (05/12/2026) ----
+  // Relato do João (pop-up "Clientes Atendidos"): títulos das colunas de
+  // número ficavam à esquerda e os valores à direita, "desenquadrado". Em
+  // todo o sistema, a regra do cabeçalho (text-align:left) vencia o
+  // .text-right das células. Agora cada título segue o alinhamento da
+  // coluna: olha a 1ª linha de dados e copia o alinhamento (direita/centro)
+  // para o <th> — vale para todas as tabelas, inclusive as que forem criadas.
+  function alignTableHeaders(tbl) {
+    var head = tbl.tHead && tbl.tHead.rows[tbl.tHead.rows.length - 1];
+    var body = tbl.tBodies && tbl.tBodies[0];
+    if (!head || !body || !body.rows.length) return;
+    var ths = head.cells;
+    if (ths.length && ths[0].hasAttribute("colspan")) return;
+    var row = null;
+    for (var r = 0; r < Math.min(body.rows.length, 5) && !row; r++) {
+      if (body.rows[r].cells.length === ths.length) row = body.rows[r];
+    }
+    if (!row) return;
+    var sig = ths.length + "|" + row.cells.length;
+    if (tbl.getAttribute("data-th-aligned") === sig && head.getAttribute("data-th-aligned") === "1") return;
+    for (var i = 0; i < ths.length; i++) {
+      var th = ths[i], td = row.cells[i];
+      if (th.classList.contains("text-left") || th.hasAttribute("colspan") || td.hasAttribute("colspan")) continue;
+      var a = (global.getComputedStyle ? global.getComputedStyle(td).textAlign : "") || "";
+      th.classList.remove("th-align-right", "th-align-center");
+      if (a === "right" || a === "end") th.classList.add("th-align-right");
+      else if (a === "center") th.classList.add("th-align-center");
+    }
+    tbl.setAttribute("data-th-aligned", sig);
+    head.setAttribute("data-th-aligned", "1");
+  }
+
   function scanTableScrollHints() {
     var wraps = document.querySelectorAll(".table-wrap");
     for (var i = 0; i < wraps.length; i++) bindTableScrollHint(wraps[i]);
+    var tables = document.querySelectorAll("table.data-table");
+    for (var j = 0; j < tables.length; j++) { try { alignTableHeaders(tables[j]); } catch (e) {} }
   }
 
   if (typeof document !== "undefined") {
