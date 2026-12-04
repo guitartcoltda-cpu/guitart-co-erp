@@ -53,8 +53,9 @@
     events.forEach(function (ev) { (visitDays[ev.clientId] || (visitDays[ev.clientId] = {}))[ev.date] = true; });
     var firstSeen = {};
     Object.keys(visitDays).forEach(function (cid) { firstSeen[cid] = Object.keys(visitDays[cid]).sort()[0]; });
-    var everServed = {};
-    appts.forEach(function (a) { everServed[a.clientId] = true; });
+    var everServed = {}, todayIso = Utils.todayISO();
+    // ignora atendimento "concluído" com data futura (lançamento errado)
+    appts.forEach(function (a) { if (a.date <= todayIso) everServed[a.clientId] = true; });
     return { events: events, tips: tips, visitDays: visitDays, firstSeen: firstSeen, appts: appts, everServed: Object.keys(everServed).length };
   }
 
