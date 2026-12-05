@@ -26,6 +26,10 @@
     enviadas: { status: "enviada", type: "" }
   };
 
+  // Confirmação de Agendamento desativada (05/12/2026): quadro e botões só
+  // aparecem se o tipo for reativado em notificacoes.js (RETIRED_TYPES).
+  function confOn() { return !(window.Notificacoes && Notificacoes._retired && Notificacoes._retired.confirmacao); }
+
   function isAdmin() {
     var u = null;
     try { u = window.CurrentUser && window.CurrentUser.get && window.CurrentUser.get(); } catch (e) { u = null; }
@@ -159,7 +163,7 @@
   }
 
   function getItems() {
-    return DB.all("notifications").filter(function (n) {
+    return Notificacoes.visible(DB.all("notifications")).filter(function (n) {
       if (filters.type && n.type !== filters.type) return false;
       if (filters.status === "pronta" || filters.status === "vencida" || filters.status === "sem_telefone") {
         if (n.status !== "pendente" || Notificacoes.readiness(n).state !== filters.status) return false;
@@ -173,11 +177,11 @@
   }
 
   function render() {
-    var all = DB.all("notifications");
+    var all = Notificacoes.visible(DB.all("notifications"));
     var pendentes = all.filter(function (n) { return n.status === "pendente"; });
     document.getElementById("nt-kpis").innerHTML = [
       kpi("Pendentes", String(pendentes.length), "fa-clock", "#b7791f", "#fdf2df", "pendentes"),
-      kpi("Confirmações", String(pendentes.filter(function (n) { return n.type === "confirmacao"; }).length), "fa-calendar-check", "#0eb8d9", "#dbf7fc", "confirmacao"),
+      (confOn() ? kpi("Confirmações", String(pendentes.filter(function (n) { return n.type === "confirmacao"; }).length), "fa-calendar-check", "#0eb8d9", "#dbf7fc", "confirmacao") : ""),
       kpi("Lembretes de Véspera", String(pendentes.filter(function (n) { return n.type === "lembrete"; }).length), "fa-bell", "#b7791f", "#fdf2df", "lembrete"),
       kpi("Clientes Ausentes", String(pendentes.filter(function (n) { return n.type === "inatividade"; }).length), "fa-user-clock", "#c23b3b", "#fbe6e6", "inatividade"),
       kpi("Pedidos de Avaliação", String(pendentes.filter(function (n) { return n.type === "avaliacao"; }).length), "fa-star", "#6d5efc", "#ece9ff", "avaliacao"),
@@ -358,7 +362,7 @@
 
 
   // ---------------- Painel "Pronto para enviar agora" ----------------
-  var START_ALL_TYPES = { lembrete: true, confirmacao: true, avaliacao: true, pagamento_admin: true }; // "ausentes" ficam de fora do "iniciar tudo" (envio em massa pesa e incomoda)
+  var START_ALL_TYPES = { lembrete: true, confirmacao: true, avaliacao: true, pagamento_admin: true }; // confirmação: desativada desde 05/12/2026 (não gera mais) // "ausentes" ficam de fora do "iniciar tudo" (envio em massa pesa e incomoda)
   var TYPE_BTN = [
     ["lembrete", "fa-bell", "Lembretes de véspera"],
     ["confirmacao", "fa-calendar-check", "Confirmações"],
@@ -399,7 +403,7 @@
   }
 
   function pendingNotifs() {
-    return DB.all("notifications").filter(function (n) { return n.status === "pendente"; });
+    return Notificacoes.visible(DB.all("notifications")).filter(function (n) { return n.status === "pendente"; });
   }
 
   function onPanelClick(e) {

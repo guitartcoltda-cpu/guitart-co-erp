@@ -163,7 +163,18 @@
   // Chamado pela Agenda logo após criar um agendamento novo (status
   // "agendado") — enfileira a notificação de confirmação para aquele
   // atendimento específico (idempotente: 1 por agendamento).
+  // CONFIRMAÇÃO DE AGENDAMENTO DESATIVADA (05/12/2026, pedido do João): as
+  // confirmações acumulavam muitas mensagens. Marcar um atendimento não gera
+  // mais notificação nem mensagem — para esse cenário fica só o Lembrete de
+  // Véspera. A função continua existindo (a Agenda chama), mas não cria nada.
+  // As confirmações pendentes que já existiam ficam fora da tela (RETIRED),
+  // sem apagar nada do banco; as já enviadas continuam no histórico.
+  var RETIRED_TYPES = { confirmacao: true };
+  function isRetired(n) { return !!(n && RETIRED_TYPES[n.type] && n.status === "pendente"); }
+  function visible(list) { return (list || []).filter(function (n) { return !isRetired(n); }); }
+
   function queueBookingConfirmation(appt) {
+    if (RETIRED_TYPES.confirmacao) return null;
     if (!appt || appt.status !== "agendado") return null;
     if (hasNotification("confirmacao", appt.id)) return null;
     if (blockedByReset("confirmacao", appt)) return null;
@@ -565,7 +576,7 @@
   // Resumo para o painel "Pronto para enviar": quantas mensagens (grupos)
   // por tipo, quantas notificações vencidas e sem telefone.
   function summary(notifs) {
-    var pend = notifs.filter(function (n) { return n.status === "pendente"; });
+    var pend = notifs.filter(function (n) { return n.status === "pendente" && !isRetired(n); });
     var out = { pending: pend.length, ready: 0, readyByType: {}, stale: 0, staleIds: [], noPhone: 0 };
     var ready = [];
     pend.forEach(function (n) {
@@ -590,6 +601,7 @@
     TYPE_LABELS: TYPE_LABELS,
     waLink: waLink,
     queueBookingConfirmation: queueBookingConfirmation,
+    isRetired: isRetired, visible: visible, _retired: RETIRED_TYPES, // _retired: só para testes
     queueReviewRequest: queueReviewRequest,
     syncDayBeforeReminders: syncDayBeforeReminders,
     syncDayBeforeRemindersIfDue: syncDayBeforeRemindersIfDue,
