@@ -36,7 +36,7 @@
     return m ? round2(Number(m[1]) + Number(m[2]) / 100) : null;
   }
   function moneyTokens(s) {
-    var out = [], re = /(\d{1,5})\s?[.,]\s?(\d{2})(?![\d])/g, m;
+    var out = [], re = /(\d{1,5})\s?[.,;]\s?(\d{2})(?![\d])/g, m;
     while ((m = re.exec(s))) out.push({ value: round2(Number(m[1]) + Number(m[2]) / 100), index: m.index, text: m[0] });
     return out;
   }
@@ -100,7 +100,7 @@
 
   // ---------------- Itens ----------------
   var UNIT_RE = /(\d{1,3}(?:[.,]\d{1,3})?)\s*(UN|UND|UM|UH|UR|UT|UNID|KG|K6|LT|L|PC|PCT|CX|FD|DZ|M)\b\.?\s*[xX×*+]?\s*(\d{1,5}\s?[.,]\s?\d{2,3})?/i;
-  var SUBST = { "0": "86", "1": "7", "2": "7", "3": "985", "4": "9", "5": "638", "6": "58", "7": "1", "8": "3960", "9": "38" };
+  var SUBST = { "0": "865", "1": "7", "2": "7", "3": "985", "4": "9", "5": "63890", "6": "58", "7": "1", "8": "39605", "9": "385" };
   function variants(v) {
     var s = v.toFixed(2).replace(".", ""), out = [{ v: v, cost: 0 }];
     for (var i = 0; i < s.length; i++) {
@@ -135,8 +135,47 @@
     return { unitPrice: null, total: null, ok: false };
   }
 
+  // Linha "qtd  unitário  total" com sujeira do OCR ("1,00\" 18100\" 18500",
+  // "9,005 13,45% 1035."): gera leituras possíveis de cada número e fica com
+  // a combinação em que quantidade × unitário = total, com menos correções.
+  function numCands(tok, isQty) {
+    var raw = String(tok || ""), out = [], seen = {};
+    function add(v, c) { v = round2(v); if (!(v > 0) || v > 99999) return; if (seen[v] == null || seen[v] > c) { seen[v] = c; out.push({ v: v, cost: c }); } }
+    var m = raw.match(/(\d{1,5})[.,;](\d{2})/);
+    var d = raw.replace(/\D/g, "");
+    if (m) add(Number(m[1]) + Number(m[2]) / 100, 0);
+    else if (d.length >= 3) {
+      add(Number(d) / 100, 1);                                   // vírgula sumiu: 1035 → 10,35
+      add(Number(d.slice(0, -3) + d.slice(-2)) / 100, 1);         // vírgula lida como dígito: 18100 → 18,00
+    } else if (d.length) add(Number(d), isQty ? 0 : 2);
+    if (m && m[1].length >= 2) add(Number(m[1].slice(1)) + Number(m[2]) / 100, 1); // dígito a mais na frente: 13,45 → 3,45
+    out.slice().forEach(function (c) { variants(c.v).forEach(function (vv) { if (vv.cost) add(vv.v, c.cost + 1); }); });
+    return out;
+  }
+  function solveQtyUnitTotal(rest) {
+    var toks = String(rest || "").split(/\s+/).filter(function (t) { return /\d/.test(t); });
+    var qt = toks[0], ut = toks[1], tt = toks.slice(2).join("");
+    var Q = numCands(qt, true), U = numCands(ut), T = numCands(tt);
+    var best = null;
+    Q.forEach(function (q) {
+      if (q.v > 999) return;
+      U.forEach(function (u) {
+        T.forEach(function (t) {
+          if (Math.abs(round2(q.v * u.v) - t.v) < 0.005) {
+            var c = q.cost + u.cost + t.cost;
+            if (!best || c < best.c) best = { c: c, q: q.v, u: u.v, t: t.v };
+          }
+        });
+      });
+    });
+    if (best && best.c <= 3) return { qty: best.q, unitPrice: best.u, total: best.t, ok: best.c <= 1, Q: Q, U: U };
+    var q0 = Q[0] ? Q[0].v : 1, u0 = U[0] ? U[0].v : null, t0 = T[0] ? T[0].v : null;
+    var r = reconcile(q0, u0, t0);
+    return { qty: q0, unitPrice: r.unitPrice, total: r.total, ok: false, Q: Q, U: U };
+  }
+
   function cleanDesc(s) {
-    return String(s || "").replace(/[—–=+>»|_~]+/g, " ").replace(/\s{2,}/g, " ").replace(/[\s\-.,:;]+$/, "").trim();
+    return String(s || "").replace(/[—–=+>»|_~]+/g, " ").replace(/\s{2,}/g, " ").replace(/[\s\-.,:;!|']+$/, "").trim();
   }
 
   // Linha de item: "01 07896032501010 ACUC.REF.DA BAR.1kg 2 UN x 3,99 T07 7,98"
@@ -195,9 +234,9 @@
   }
 
   function findHeader(lines) {
-    for (var i = 0; i < Math.min(lines.length, 6); i++) {
+    for (var i = 0; i < Math.min(lines.length, 8); i++) {
       var l = cleanDesc(lines[i].replace(/^[^A-Za-zÀ-ú]+/, ""));
-      if ((l.match(/[A-Za-zÀ-ú]/g) || []).length >= 6 && !/CNPJ|DOCUMENTO|AUXILIAR/i.test(l)) return l.replace(/\s+[a-z]{1,2}$/, "");
+      if ((l.match(/[A-Za-zÀ-ú]/g) || []).length >= 6 && !/CNPJ|DOCUMENTO|AUXILIAR|COMPROVANTE|SEM VALOR|CUPOM|NOTA FISCAL|EXTRATO/i.test(l)) return l.replace(/\s+[a-z]{1,2}$/, "");
     }
     return "";
   }
@@ -221,8 +260,22 @@
     }
     var byseq = {};
     var lastItemSeq = null;
+    var totalCands = [];
+    var prevLine = "";
     var pendingNeg = null; // "-3,00" impresso na linha entre o item e o "Desconto Item"
     lines.forEach(function (l) {
+      // Modelo "Comprovante de venda" (2 linhas por item):
+      //   CABO * 2.5MM FLEXIVEL - SIL/COBRECOM
+      //   2000000006796   3,00   3,45   10,35
+      var two = l.match(/^[\s|!\-—–]*([0-9OoIl]{7,14})\s+(.+)$/);
+      if (two && prevLine && (prevLine.match(/[A-Za-zÀ-ú]/g) || []).length >= 4 && !/c[óo]digo|barras|qtde|produto/i.test(prevLine) && (two[2].match(/\d+/g) || []).length >= 3) {
+        var seq2 = (lastItemSeq || 0) + 1;
+        var best2 = solveQtyUnitTotal(two[2]);
+        var it2 = { seq: seq2, code: fixDigits(two[1]).replace(/\D/g, ""), desc: cleanDesc(prevLine.replace(/^[^A-Za-zÀ-ú0-9]+/, "")), qty: best2.qty, unit: "UN", unitPrice: best2.unitPrice, total: best2.total, discount: 0, ok: best2.ok, raw: prevLine + " / " + l.trim() };
+        if (!best2.ok) Object.defineProperty(it2, "_cands", { value: { Q: best2.Q, U: best2.U }, enumerable: false });
+        byseq[seq2] = it2; out.items.push(it2); lastItemSeq = seq2; prevLine = ""; return;
+      }
+      if (l.trim()) prevLine = l.trim();
       var it = parseItemLine(l);
       if (it && (!lastItemSeq || it.seq > lastItemSeq || !byseq[it.seq]) && !/desconto/i.test(l)) {
         if (!byseq[it.seq]) { byseq[it.seq] = it; out.items.push(it); lastItemSeq = it.seq; pendingNeg = null; }
@@ -246,11 +299,12 @@
     // Total, pagamento, data
     for (var j = 0; j < lines.length; j++) {
       var l2 = lines[j];
-      if (out.total == null && /VALOR\s*(TOTAL|A\s*PAGAR)/i.test(l2)) { var mt = moneyTokens(l2); if (mt.length) out.total = mt[mt.length - 1].value; }
-      if (!out.payment && j > 0 && (out.total != null || /total/i.test(lines[j - 1]))) {
+      if (/VALOR\s*(TOTAL|A\s*PAGAR)|^\W*(SUB)?\s*TOTAL\b|SUBIOTAL/i.test(l2)) { var mt = moneyTokens(l2); if (mt.length) { totalCands.push(mt[mt.length - 1].value); if (out.total == null && /VALOR|^\W*TOTAL/i.test(l2)) out.total = mt[mt.length - 1].value; } }
+      if (j > 0 && /FORMA\s*DE\s*PAG|PAGAMENTO/i.test(lines[j - 1])) { var mp = moneyTokens(l2); if (mp.length) totalCands.push(mp[mp.length - 1].value); }
+      if (!out.payment && j > 0 && (out.total != null || /total|pagamento/i.test(lines[j - 1]))) {
         for (var p = 0; p < PAY_MAP.length; p++) if (PAY_MAP[p][0].test(l2)) { out.payment = PAY_MAP[p][1]; break; }
       }
-      var dmt = l2.match(/Emis\w*\s*[:.;,]*\s*([0-9OoIl]{2})\s*[\/(]\s*([0-9OoIl(]{2})\s*\/\s*([0-9OoIl]{4})(?:\s+([0-9OoIl]{2})[:.,]([0-9OoIl]{2}))?/i) ||
+      var dmt = l2.match(/^\W*DATA\s*[:.]?\s*([0-9OoIl]{2})\/([0-9OoIl]{2})\/([0-9OoIl]{4})/i) || l2.match(/Emis\w*\s*[:.;,]*\s*([0-9OoIl]{2})\s*[\/(]\s*([0-9OoIl(]{2})\s*\/\s*([0-9OoIl]{4})(?:\s+([0-9OoIl]{2})[:.,]([0-9OoIl]{2}))?/i) ||
                 l2.match(/(?:^|\s)([0-3]\d)\/([01]\d)\/(20\d\d)\s+([0-2]\d):([0-5]\d)/);
       if (!out.date && dmt) {
         var dd = fixDigits(dmt[1]).replace(/\D/g, ""), mm = fixDigits(dmt[2].replace("(", "1")).replace(/\D/g, ""), yy = fixDigits(dmt[3]).replace(/\D/g, "");
@@ -261,6 +315,8 @@
       }
     }
     out.accessKey = keyFromText(text);
+    out.totalCandidates = totalCands;
+    out.nonFiscal = /sem\s*valor\s*fiscal|comprovante\s*de\s*venda|n[aã]o\s*[ée]\s*documento\s*fiscal/i.test(text);
     return finalize(out);
   }
 
@@ -268,6 +324,41 @@
   function finalize(out) {
     var sum = round2(out.items.reduce(function (s, it) { return s + (it.total || 0) - (it.discount || 0); }, 0));
     out.itemsSum = sum;
+    // total lido com um dígito trocado (28,39 / 28,30 x itens 28,35): se
+    // algum total da nota (TOTAL, SUBTOTAL, valor pago) fecha com a soma
+    // dos itens trocando no máximo um dígito, fica o da soma.
+    // um único item ilegível: o total da nota (TOTAL, SUBTOTAL ou valor pago,
+    // aceitando um dígito trocado) menos os outros itens dá o valor dele;
+    // procura quantidade × unitário que feche com isso. Fica marcado para conferir.
+    var bad = out.items.filter(function (it) { return !it.ok; });
+    if (bad.length === 1 && bad[0]._cands && (out.totalCandidates || []).length) {
+      var b = bad[0], others = round2(sum - (b.total || 0) + (b.discount || 0));
+      var bestI = null;
+      out.totalCandidates.forEach(function (tc) {
+        variants(tc).forEach(function (tv) {
+          var rem = round2(tv.v - others);
+          if (rem <= 0) return;
+          b._cands.Q.forEach(function (q) {
+            b._cands.U.forEach(function (u) {
+              if (Math.abs(round2(q.v * u.v) - rem) < 0.005) { var c = tv.cost + q.cost + u.cost; if (!bestI || c < bestI.c) bestI = { c: c, q: q.v, u: u.v, t: rem }; }
+            });
+          });
+        });
+      });
+      if (bestI && bestI.c <= 3) {
+        b.qty = bestI.q; b.unitPrice = bestI.u; b.total = bestI.t; b.inferred = true;
+        sum = round2(others + b.total - (b.discount || 0)); out.itemsSum = sum;
+      }
+    }
+    // valor pago/total exatamente igual à soma dos itens: é o total
+    if (sum > 0 && out.total != null && Math.abs(out.total - sum) > 0.004 && (out.totalCandidates || []).some(function (c) { return Math.abs(c - sum) < 0.005; })) {
+      out.total = sum; out.totalFixed = true;
+    }
+    if (sum > 0 && out.total != null && Math.abs(out.total - sum) > 0.004 && out.items.every(function (it) { return it.ok || it.inferred; })) {
+      var cands = (out.totalCandidates || []).concat([out.total]);
+      var hit = cands.some(function (c) { return variants(c).some(function (v) { return Math.abs(v.v - sum) < 0.005; }); });
+      if (hit) { out.total = sum; out.totalFixed = true; }
+    }
     out.difference = out.total != null ? round2(out.total - sum) : null;
     var unknown = out.items.filter(function (it) { return it.discountUnknown; });
     // um só desconto sem valor lido e a diferença é negativa: é ele
@@ -300,7 +391,7 @@
     var out = {
       store: a.store || b.store, cnpj: a.cnpj || b.cnpj, date: a.date || b.date, time: a.time || b.time,
       total: a.total != null ? a.total : b.total, payment: a.payment || b.payment,
-      accessKey: a.accessKey || b.accessKey,
+      accessKey: a.accessKey || b.accessKey, nonFiscal: a.nonFiscal || b.nonFiscal, totalCandidates: (a.totalCandidates || []).concat(b.totalCandidates || []),
       items: Object.keys(by).map(function (k) { return by[k]; }).sort(function (x, y) { return x.seq - y.seq; }),
       discountSeqs: a.discountSeqs.concat(b.discountSeqs.filter(function (x) { return a.discountSeqs.indexOf(x) === -1; })), warnings: []
     };
@@ -396,6 +487,7 @@
   // ---------------- Categoria sugerida ----------------
   var CATEGORY_RULES = [
     [/DESINF|SANIT|DETERG|SAB[AÃ]O|SABAO|AMAC|ALCOOL|[AÁ]LCOOL|ESP\.?\s*ESF|ESPONJA|PAPEL\s*(HIG|TOAL)|P\.?\s*HIG|SACO\s*(DE\s*)?LIXO|S\.?\s*LIXO|LIMP|MULTI\s*US|CLORO|LYSOL|AROMAT|LUVA|PANO|VASSOUR|RODO|LENCO|LEN[CÇ]O|ABS\.?\s*INT|ABSORV|ALGOD|COTONETE|SHAMP|COND\.|CREME\s*DENT|DESOD|SAB\.|LAVA\s*(LOU|ROU)|VEJA|PINHO|QBOA|YPE|OMO|COMFORT|AM\.C\.|AMAC/i, "Limpeza e Higiene"],
+    [/TOMADA|INTERRUP|CABO\b|CABO\s*\*|\bFIO\b|FLEXIVEL|L[AÂ]MPADA|LAMP\.|DISJUNT|PARAFUS|BUCHA|PREGO|TINTA|MASSA\s*CORR|CIMENTO|ARGAMASS|REJUNTE|SILICONE|VEDA|REGISTRO|TORNEIRA|SIF[AÃ]O|CANO|TUBO|JOELHO|LUVA\s*PVC|ADAPTADOR|EXTENS[AÃ]O|BENJAMIN|PLUG|FITA\s*ISOL|CONSTRU[CÇ]|FERRAG|FECHADUR|DOBRADI|LIXA|PINCEL|ROLO|BROCA/i, "Manutenção e Reparos"],
     [/CANETA|CADERN|PAPEL\s*A4|SULFITE|GRAMP|CLIPS|FITA\s*ADES|DUREX|ETIQUET|PASTA|ENVELOP|GRAFITE|L[AÁ]PIS|BORRACHA|COLA\s*BAST/i, "Materiais de Escritório"]
   ];
   function normDesc(s) { return String(s || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Z0-9]+/g, " ").trim(); }

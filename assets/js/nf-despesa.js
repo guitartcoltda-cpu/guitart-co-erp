@@ -271,9 +271,9 @@
           '<div class="small text-muted" style="margin-top:6px;">' +
             (cnpj ? 'CNPJ ' + esc(P.fmtCnpj(cnpj)) : 'CNPJ não lido') +
             (info ? ' · Nota nº ' + esc(info.numero) + ' série ' + esc(info.serie) : '') +
-            (qr ? ' · <i class="fa-solid fa-qrcode"></i> QR Code lido' : (res.attachment ? ' · <span class="text-danger">QR Code não lido</span>' : '')) +
+            (qr ? ' · <i class="fa-solid fa-qrcode"></i> QR Code lido' : (parsed.nonFiscal ? ' · comprovante sem valor fiscal (sem QR Code)' : (res.attachment ? ' · <span class="text-danger">QR Code não lido</span>' : ''))) +
           '</div>' +
-          '<div class="nf-sefaz">' +
+          '<div class="nf-sefaz"' + (parsed.nonFiscal && !qr ? ' style="display:none;"' : '') + '>' +
             (qr && qr.url ? '<a class="btn btn-sm btn-outline" href="' + esc(qr.url) + '" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Abrir na Sefaz</a> ' : '') +
             '<button type="button" class="btn btn-sm btn-ghost" id="nf-paste-toggle"><i class="fa-solid fa-paste"></i> Colar itens da Sefaz (100% exatos)</button>' +
             '<div id="nf-paste-box" style="display:none;margin-top:8px;">' +
