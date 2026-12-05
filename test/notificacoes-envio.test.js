@@ -71,6 +71,9 @@ w.addEventListener("error", e => errors.push(e.message));
 ["utils.js", "notificacoes.js", "notificacoes-page.js"].forEach(f => {
   try { w.eval(fs.readFileSync(path.join(root, "assets", "js", f), "utf8")); } catch (e) { errors.push(f + ": " + e.message); }
 });
+// Confirmação de Agendamento foi desativada em 05/12/2026; este teste segue
+// cobrindo o comportamento antigo (agrupamento, limpeza) com ela ligada.
+w.Notificacoes._retired.confirmacao = false;
 const toasts = [];
 w.Toast.show = (m, k) => toasts.push(k + ":" + m);
 const opens = [];
