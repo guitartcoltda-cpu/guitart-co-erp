@@ -47,6 +47,7 @@
     render();
     // Atualização ao vivo (ver LiveRefresh em layout.js).
     if (window.LiveRefresh) window.LiveRefresh.register(render, { hot: ["transactions"], cold: ["clients", "employees", "categories", "costCenters"] });
+    window.addEventListener("salao:nf-saved", function () { render(); });
   }
 
   function fillSelect(sel, items, valueKey, labelKey) {
@@ -138,7 +139,8 @@
             '<td class="text-num">' + Utils.fmtDate(t.date) + '</td>' +
             '<td>' + Utils.escapeHtml(t.description) +
               (t.saleId ? ' <span class="chip chip-sale" data-view-sale="' + t.saleId + '" style="cursor:pointer;" title="Ver todos os itens desta venda"><i class="fa-solid fa-receipt"></i> Venda</span>' : "") +
-              (t.attachment ? ' <a href="#" data-view-attachment="' + t.id + '" title="Ver comprovante anexado"><i class="fa-solid fa-paperclip"></i></a>' : "") +
+              (t.nfGroup ? ' <span class="chip chip-sale" data-view-nf="' + t.nfGroup + '" style="cursor:pointer;" title="Ver todos os itens desta nota"><i class="fa-solid fa-receipt"></i> Nota</span>' : "") +
+              (t.attachment || t.attachmentRef ? ' <a href="#" data-view-attachment="' + (t.attachment ? t.id : t.attachmentRef) + '" title="Ver comprovante anexado"><i class="fa-solid fa-paperclip"></i></a>' : "") +
               '</td>' +
             '<td>' + (cat ? '<span class="chip">' + Utils.escapeHtml(cat.name) + '</span>' : "-") + '</td>' +
             '<td>' + Utils.escapeHtml(cc ? cc.name : "-") + '</td>' +
@@ -156,6 +158,9 @@
       Utils.wireSortHeaders(tbl, txnSortState, render);
       Utils.qsa("[data-edit]", tbl).forEach(function (b) { b.addEventListener("click", function () { openTxnModal(b.getAttribute("data-edit")); }); });
       wireBulkCheckboxes(tbl);
+      Utils.qsa("[data-view-nf]", tbl).forEach(function (b) {
+        b.addEventListener("click", function (e) { e.stopPropagation(); viewNfModal(b.getAttribute("data-view-nf")); });
+      });
       Utils.qsa("[data-view-sale]", tbl).forEach(function (b) {
         b.addEventListener("click", function (e) { e.stopPropagation(); viewSaleModal(b.getAttribute("data-view-sale")); });
       });
@@ -792,6 +797,48 @@
       Modal.close();
       render();
     });
+  }
+
+  // Nota do mercado lançada por foto (05/12/2026): todos os itens juntos.
+  function viewNfModal(group) {
+    var all = DB.all("transactions").filter(function (t) { return t.nfGroup === group; })
+      .sort(function (a, b) { return ((a.nfItem && a.nfItem.seq) || 0) - ((b.nfItem && b.nfItem.seq) || 0); });
+    if (!all.length) { Toast.show("Nota não encontrada", "danger"); return; }
+    var categories = DB.all("categories");
+    var first = all[0], withPhoto = all.find(function (t) { return t.attachment; });
+    var rowsHtml = all.map(function (t) {
+      var cat = categories.find(function (c) { return c.id === t.categoryId; });
+      var it = t.nfItem || {};
+      return '<tr><td>' + (it.seq || "") + '</td><td>' + Utils.escapeHtml(t.description) + '</td>' +
+        '<td>' + (cat ? Utils.escapeHtml(cat.name) : "-") + '</td>' +
+        '<td class="text-right text-num">' + (it.qty != null ? String(it.qty).replace(".", ",") : "-") + '</td>' +
+        '<td class="text-right text-num">' + (it.unitPrice != null ? Utils.fmtMoney(it.unitPrice) : "-") + '</td>' +
+        '<td class="text-right text-num">' + (it.discount ? "−" + Utils.fmtMoney(it.discount) : "-") + '</td>' +
+        '<td class="text-right text-num">' + Utils.fmtMoney(t.amount) + '</td></tr>';
+    }).join("");
+    var body =
+      '<div class="mb-16">' +
+        '<div class="flex justify-between small"><span>Estabelecimento</span><span class="font-bold">' + Utils.escapeHtml(first.nfStore || "-") + '</span></div>' +
+        (first.nfCnpj && window.NfParser ? '<div class="flex justify-between small mt-8"><span>CNPJ</span><span class="font-bold">' + Utils.escapeHtml(NfParser.fmtCnpj(first.nfCnpj)) + '</span></div>' : '') +
+        '<div class="flex justify-between small mt-8"><span>Data</span><span class="font-bold">' + Utils.fmtDate(first.date) + (first.nfNumber ? ' · nota nº ' + Utils.escapeHtml(first.nfNumber) : '') + '</span></div>' +
+        '<div class="flex justify-between small mt-8"><span>Forma de Pagamento</span><span class="font-bold">' + Utils.escapeHtml(first.paymentMethod || "-") + '</span></div>' +
+        (withPhoto ? '<div class="small mt-8"><a href="#" id="nf-view-photo"><i class="fa-solid fa-paperclip"></i> Ver foto da nota</a></div>' : '') +
+      '</div>' +
+      '<table class="data-table"><thead><tr><th>#</th><th>Item</th><th>Categoria</th><th class="text-right">Qtd.</th><th class="text-right">Vl. unit.</th><th class="text-right">Desconto</th><th class="text-right">Valor</th></tr></thead>' +
+      '<tbody>' + rowsHtml + '</tbody>' +
+      '<tfoot><tr style="font-weight:800;"><td colspan="6">Total (' + all.length + ' ' + (all.length === 1 ? "item" : "itens") + ')</td><td class="text-right text-num">' + Utils.fmtMoney(sum(all)) + '</td></tr></tfoot></table>';
+    Modal.open({ title: "Nota do mercado — " + (first.nfStore || "itens"), wide: true, bodyHtml: body, footHtml: '<button class="btn btn-secondary" data-close-modal>Fechar</button>',
+      onMount: function (box) {
+        var a = box.querySelector("#nf-view-photo");
+        if (a) a.addEventListener("click", function (e) {
+          e.preventDefault();
+          var win = window.open("", "_blank");
+          DB.getAttachmentFull("transactions", withPhoto.id).then(function (full) {
+            var u = full && full.dataUrl ? Utils.dataUrlToBlobUrl(full.dataUrl) : null;
+            if (u && win) win.location.href = u; else { if (win) win.close(); Toast.show("Não foi possível abrir a foto", "danger"); }
+          });
+        });
+      } });
   }
 
   function viewSaleModal(saleId) {
