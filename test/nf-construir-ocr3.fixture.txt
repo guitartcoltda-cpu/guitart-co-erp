@@ -1,0 +1,14 @@
+Comprovante de Venda
+"Sem valor Fiscal”
+CONSTRUIR MATERIAIS PARA CONSTRUCAO
+DATA: 04/12/2026 Nro. Pedido: 1012601
+| Produto
+| Codigo de Barras     Qtde     Vl. Un.     Total
+| SISTEMA * X * TOMADA DUPLA 20A       |
+| 2100002043109         1,00" 18100" 18500
+| CABO * 2.5MM FLEXIVEL - SIL/COBRECOM
+| 2000000006796         3,00       3,45      1038".
+SUBTOTAL :;               208,39
+TOTAL                                   28,30
+FORMA DE PAGAMENTO :
+01 - DINHEIRO                              28,35

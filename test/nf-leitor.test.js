@@ -43,6 +43,23 @@ const ocr2 = P.parseText(fs.readFileSync(path.join(__dirname, "nf-krill-ocr2.fix
 const merged = P.merge(ocr, ocr2);
 ok(merged.items.length >= ocr.items.length && merged.total === 124.86, "duas leituras juntas: " + merged.items.length + " itens");
 
+// segundo modelo: "Comprovante de venda" (loja de material de construção), 2 linhas por item
+const cv = P.parseText(fs.readFileSync(path.join(__dirname, "nf-construir-ocr.fixture.txt"), "utf8"));
+ok(cv.store === "CONSTRUIR MATERIAIS PARA CONSTRUCAO" && cv.date === "2026-12-04" && cv.payment === "Dinheiro" && cv.nonFiscal, "comprovante: loja, data, pagamento, sem valor fiscal: " + [cv.store, cv.date, cv.payment, cv.nonFiscal]);
+ok(cv.items.length === 2 && cv.items[0].code === "2100002043109" && cv.items[0].qty === 1 && cv.items[0].unitPrice === 18 && cv.items[0].total === 18 && /TOMADA DUPLA/.test(cv.items[0].desc), "comprovante: item 1 (tomada): " + JSON.stringify(cv.items[0]));
+ok(cv.items[1].qty === 3 && cv.items[1].unitPrice === 3.45 && cv.items[1].total === 10.35 && cv.items[1].ok && /CABO/.test(cv.items[1].desc), "comprovante: item 2 (cabo 3 x 3,45; total lido '1035.' → 10,35): " + JSON.stringify(cv.items[1]));
+ok(cv.total === 28.35 && cv.totalFixed && cv.difference === 0, "comprovante: total lido 28,30/28,39 corrigido pela soma 28,35: " + cv.total);
+const catsM = [{ id: "m", name: "Manutenção e Reparos" }, { id: "ci", name: "Produtos e Insumos" }];
+ok(cv.items.every(i => P.suggestCategory(i, catsM).categoryId === "m"), "comprovante: tomada e cabo → Manutenção e Reparos");
+
+// leituras piores da mesma foto (como sai no navegador do celular)
+["nf-construir-ocr2.fixture.txt", "nf-construir-ocr3.fixture.txt"].forEach(f => {
+  const r = P.parseText(fs.readFileSync(path.join(__dirname, f), "utf8"));
+  ok(r.items.length === 2 && r.items[0].total === 18 && r.items[1].qty === 3 && r.items[1].unitPrice === 3.45 && r.items[1].total === 10.35 && r.total === 28.35 && r.difference === 0,
+    f + ": valores certos mesmo com OCR ruim: " + JSON.stringify(r.items.map(i => [i.qty, i.unitPrice, i.total, i.ok])) + " total " + r.total);
+  ok(r.items.some(i => !i.ok), f + ": item corrigido fica marcado para conferir");
+});
+
 // linhas isoladas
 const l = P.parseItemLine("07 07898215152439 LEITE PO PIR.IN.400g 2 UN x 15,99 F 31,98");
 ok(l && l.seq === 7 && l.code === "07898215152439" && l.desc === "LEITE PO PIR.IN.400g" && l.qty === 2 && l.unitPrice === 15.99 && l.total === 31.98 && l.ok, "linha limpa: " + JSON.stringify(l));
