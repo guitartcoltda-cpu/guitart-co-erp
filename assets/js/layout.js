@@ -600,6 +600,11 @@
 
     function poll(force) {
       if (!reg || busyFetch || document.hidden || global.navigator.onLine === false) return;
+      // INCIDENTE 08/12/2026: com o servidor sem resposta, cada aparelho seguia
+      // perguntando a cada 15 s e piorava o banco já no limite. Enquanto o
+      // sistema estiver em "servidor sem resposta", quem cuida da volta é a
+      // checagem leve do db.js (com espera crescente) — aqui não pergunta nada.
+      if (global.DB && DB.isOffline && DB.isOffline()) return;
       var now = Date.now();
       var idle = (now - lastInput) > IDLE_AFTER_MS;
       var hotMs = idle ? 45000 : HOT_MS, coldMs = idle ? 180000 : COLD_MS;

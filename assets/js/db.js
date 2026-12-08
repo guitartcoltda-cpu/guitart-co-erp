@@ -670,6 +670,22 @@
 
   function sendUpsert(table, record) {
     function check(res) { if (res && res.error) throw res.error; return true; }
+    // Anexo novo (com o arquivo em dataUrl): sobe para o Storage antes e grava
+    // na linha só a referência (path).
+    if (ATTACH_TABLES[table] && record && record.attachment && typeof record.attachment.dataUrl === "string" && record.attachment.dataUrl.indexOf("data:") === 0) {
+      return uploadAttachment(table, record.id, record.attachment).then(function (light) {
+        if (!light) return sendUpsertRaw(table, record);
+        var rec2 = Object.assign({}, record, { attachment: light });
+        var e = _outbox[obKey(table, record.id)];
+        if (e && e.record === record) { e.record = rec2; idbObPut(e); }
+        rememberUploaded(table, record.id, light);
+        return sendUpsertRaw(table, rec2);
+      });
+    }
+    return sendUpsertRaw(table, record);
+  }
+  function sendUpsertRaw(table, record) {
+    function check(res) { if (res && res.error) throw res.error; return true; }
     var lightAtt = isLightAttachment(record.attachment);
     var lightSelfie = table === "timeClockEntries" && isLightSelfie(record);
     var out = record;
@@ -1227,6 +1243,21 @@
     });
   }
 
+  // INCIDENTE 08/12/2026: a sincronização incremental e a busca por ids
+  // usavam a TABELA (com o PDF/foto dentro do jsonb) — cada lançamento com
+  // boleto alterado descia inteiro (até 2 MB) para todo aparelho, a cada 15 s.
+  // Agora usam a view leve (que ganhou a coluna updated_at). Se a view ainda
+  // for a antiga (sem updated_at), volta para a tabela só nesta sessão.
+  var _viewNoUpdatedAt = {};
+  function lightSource(t) {
+    return BOOT_VIEW[t] && !_viewNoUpdatedAt[t] ? BOOT_VIEW[t] : t;
+  }
+  function isMissingColumnError(err) {
+    var code = String((err && err.code) || "");
+    var msg = String((err && err.message) || err || "");
+    return code === "42703" || code === "PGRST204" || /column .*updated_at.* does not exist|could not find .*updated_at/i.test(msg);
+  }
+
   // Mesma "versão leve" que as views *_boot do banco entregam (sem o
   // anexo/foto em base64) — aplicada nos registros que chegam pela tabela
   // base na sincronização incremental, para o cache ficar sempre no mesmo formato.
@@ -1275,8 +1306,9 @@
   function fetchByIds(t, ids) {
     var chunks = [];
     for (var i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+    var src = lightSource(t);
     return Promise.all(chunks.map(function (ch) {
-      return Promise.resolve(supa.from(t).select("id, data, updated_at").in("id", ch)).then(function (res) {
+      return Promise.resolve(supa.from(src).select("id, data, updated_at").in("id", ch)).then(function (res) {
         if (res.error) throw res.error;
         return res.data || [];
       });
@@ -1349,10 +1381,14 @@
       var src = BOOT_VIEW[t] || t;
       var p = fetchAllRows(src, isLogTable(t) ? "id" : null);
       if (BOOT_VIEW[t]) {
-        // Se a view leve ainda não existir no banco, cai para a tabela
-        // inteira (mais pesado, mas nunca deixa o sistema sem dados).
+        // INCIDENTE 08/12/2026: antes, QUALQUER falha da view (inclusive
+        // lentidão/timeout do banco) caía para a tabela inteira — com todos os
+        // PDFs dentro — e era isso que derrubava um banco já no limite. Agora
+        // só cai para a tabela se a view realmente não existir; falha de
+        // rede/lentidão fica para a próxima tentativa (com espera crescente).
         p = p.catch(function (err) {
-          console.warn("View \"" + src + "\" indisponível — buscando a tabela \"" + t + "\" completa.", err);
+          if (!isMissingTableError(err)) throw err;
+          console.warn("View \"" + src + "\" não existe — buscando a tabela \"" + t + "\" completa.", err);
           return fetchAllRows(t);
         });
       }
@@ -1372,8 +1408,9 @@
     if (withCount === undefined) withCount = true;
     var cMs = st.c ? parseTs(st.c) : 0;
     var since = cMs ? new Date(cMs - DELTA_OVERLAP_MS).toISOString() : null;
+    var src = lightSource(t);
     var rowsP = fetchPaged(function (a, b) {
-      var q = supa.from(t).select("id, data, updated_at");
+      var q = supa.from(src).select("id, data, updated_at");
       if (since) q = q.gt("updated_at", since);
       return q.order("updated_at", { ascending: true }).order("id", { ascending: true }).range(a, b);
     });
@@ -1406,6 +1443,9 @@
     var st = _cursors[t];
     var canDelta = _hasMirror[t] && st && st.f && (Date.now() - st.f) < FULL_RESYNC_MS && t !== "settings";
     var p = canDelta ? deltaTable(t, st).catch(function (err) {
+      if (BOOT_VIEW[t] && !_viewNoUpdatedAt[t] && isMissingColumnError(err)) { _viewNoUpdatedAt[t] = true; return deltaTable(t, st); }
+      throw err;
+    }).catch(function (err) {
       // Falha de rede/servidor fora do ar: repetir tudo "completo" só pioraria
       // (mais espera, mais tráfego) — a tabela fica com a cópia local por ora.
       if (isTransientError(err)) throw err;
@@ -1454,22 +1494,61 @@
       }
     });
   }
+  // INCIDENTE 08/12/2026 — "o que mudou?" numa consulta só. Antes, cada
+  // aparelho fazia ~8 consultas a cada 15 s (uma por tabela, mais contagens
+  // completas) — 15 mil por hora com a equipe toda aberta. A view sync_state
+  // devolve, de uma vez, a última alteração e a quantidade de linhas de cada
+  // tabela; só as tabelas que mudaram são buscadas.
+  var _syncStateMissing = false;
+  function fetchSyncState() {
+    if (_syncStateMissing) return Promise.resolve(null);
+    return Promise.resolve(supa.from("sync_state").select("t, m, n")).then(function (res) {
+      if (res.error) {
+        if (isMissingTableError(res.error)) { _syncStateMissing = true; return null; }
+        throw res.error;
+      }
+      var map = {};
+      (res.data || []).forEach(function (r) { map[r.t] = { m: r.m, n: r.n }; });
+      return map;
+    });
+  }
+  function tableNeedsSync(t, ss) {
+    if (!ss || !ss[t]) return true;
+    var st = _cursors[t], srv = ss[t];
+    if (!srv.m && !srv.n) return Array.isArray(_cache[t]) && _cache[t].length > 0;
+    if (!st || !st.c) return true;
+    if (srv.m && parseTs(srv.m) > parseTs(st.c)) return true;
+    return Array.isArray(_cache[t]) && srv.n !== _cache[t].length;
+  }
+
   function refreshTables(list, withCount) {
     if (!supa || !_bootDone || _refreshing || !_cache) return Promise.resolve([]);
     _refreshing = true;
     _contentChanged = {};
     var _rOk = 0, _rFail = 0;
-    return Promise.all((list || []).map(function (t) {
+    return fetchSyncState().then(null, function (err) { if (isTransientError(err)) { _rFail++; return "fail"; } return null; }).then(function (ss) {
+     if (ss === "fail") return null;
+     return Promise.all((list || []).map(function (t) {
       if (TABLES.indexOf(t) === -1) return null;
       var p;
-      if (t === "settings") p = refreshSettingsLive();
-      else {
+      if (t === "settings") {
+        if (ss && ss.settings && _cursors.settings && _cursors.settings.c && !tableNeedsSync("settings", ss)) { _rOk++; return null; }
+        p = refreshSettingsLive().then(function () { if (ss && ss.settings) _cursors.settings = { c: ss.settings.m, f: Date.now() }; });
+      } else {
         var st = _cursors[t];
         if (!st || !st.f || !Array.isArray(_cache[t])) return null; // sem marcador: fica para a carga normal
-        p = deltaTable(t, st, withCount);
+        if (ss && !tableNeedsSync(t, ss)) { _rOk++; return null; }
+        // a quantidade de linhas já veio na sync_state: só confere ids se ela não bater
+        var countMismatch = ss && ss[t] ? ss[t].n !== _cache[t].length : withCount;
+        p = deltaTable(t, st, ss && ss[t] ? false : withCount).then(function () {
+          if (ss && ss[t] && countMismatch && ss[t].n !== _cache[t].length) {
+            return reconcileIds(t).then(function (rec) { if (rec) { _changed[t] = true; _contentChanged[t] = true; } });
+          }
+        });
       }
       return Promise.resolve(p).then(function () { _rOk++; }, function (err) { if (isTransientError(err)) _rFail++; });
-    })).then(function () {
+     }));
+    }).then(function () {
       _refreshing = false;
       if (_rFail) { _refreshFailed = true; if (!_rOk) noteNetFail({ message: "network" }); }
       else if (_rOk) noteNetOk();
@@ -1687,7 +1766,74 @@
   // salvo no servidor só porque o cache em memória não tinha o dataUrl
   // carregado.
   function isLightAttachment(att) {
-    return !!(att && typeof att === "object" && !("dataUrl" in att));
+    return !!(att && typeof att === "object" && !("dataUrl" in att) && !att.path);
+  }
+
+  // ================= ANEXOS NO STORAGE (08/12/2026) =================
+  // INCIDENTE "servidor sem resposta": 33 PDFs de boleto (45 MB) moravam
+  // DENTRO das linhas de lançamentos (jsonb). Toda leitura de lançamentos
+  // obrigava o banco (0,5 GB de RAM) a descompactar esses arquivos — a
+  // consulta mais cara do sistema, até ele travar sem memória. Agora o
+  // arquivo vai para o Storage do Supabase (bucket "anexos", fora do banco)
+  // e a linha guarda só { name, type, size, path }. As telas não mudam:
+  // DB.getAttachmentFull devolve o anexo com dataUrl, baixado do Storage.
+  var ATTACH_BUCKET = "anexos";
+  var ATTACH_TABLES = { transactions: true, occurrences: true, commissionPayouts: true };
+  var _storageMissing = false;
+  function dataUrlToBlob(dataUrl) {
+    var comma = dataUrl.indexOf(",");
+    var meta = dataUrl.slice(5, comma);
+    var mime = meta.split(";")[0] || "application/octet-stream";
+    var body = dataUrl.slice(comma + 1);
+    var raw = meta.indexOf("base64") > -1 ? global.atob(body) : decodeURIComponent(body);
+    var bytes = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new global.Blob([bytes], { type: mime });
+  }
+  function blobToDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      var fr = new global.FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(fr.error || new Error("leitura do anexo falhou")); };
+      fr.readAsDataURL(blob);
+    });
+  }
+  function attachPath(table, id, name) {
+    var safe = String(name || "anexo").normalize ? String(name || "anexo").normalize("NFD").replace(/[\u0300-\u036f]/g, "") : String(name || "anexo");
+    safe = safe.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80) || "anexo";
+    return table + "/" + String(id).replace(/[^A-Za-z0-9_-]/g, "_") + "/" + Date.now() + "-" + safe;
+  }
+  // Sobe o arquivo e devolve o anexo "leve" com path. Sem bucket (banco
+  // antigo) devolve null: o anexo segue gravado do jeito antigo.
+  function uploadAttachment(table, id, att) {
+    if (_storageMissing || !supa || !supa.storage) return Promise.resolve(null);
+    var path = attachPath(table, id, att.name);
+    var blob;
+    try { blob = dataUrlToBlob(att.dataUrl); } catch (e) { return Promise.resolve(null); }
+    return Promise.resolve(supa.storage.from(ATTACH_BUCKET).upload(path, blob, { contentType: att.type || blob.type, upsert: true, cacheControl: "31536000" })).then(function (res) {
+      if (res && res.error) {
+        var msg = String(res.error.message || res.error);
+        if (/bucket not found|not found/i.test(msg) && !/fetch|network/i.test(msg)) { _storageMissing = true; return null; }
+        throw res.error;
+      }
+      var out = { name: att.name || "anexo", type: att.type || blob.type, size: att.size || blob.size, path: path, storedAt: new Date().toISOString() };
+      return out;
+    });
+  }
+  function downloadAttachment(att) {
+    return Promise.resolve(supa.storage.from(ATTACH_BUCKET).download(att.path)).then(function (res) {
+      if (res && res.error) throw res.error;
+      return blobToDataUrl(res.data);
+    }).then(function (dataUrl) { return Object.assign({}, att, { dataUrl: dataUrl }); });
+  }
+  // Troca o anexo do registro no cache e na fila (o arquivo já está no Storage).
+  function rememberUploaded(table, id, light) {
+    try {
+      var arr = _cache && _cache[table];
+      if (Array.isArray(arr)) {
+        for (var i = 0; i < arr.length; i++) if (arr[i] && arr[i].id === id) { arr[i] = Object.assign({}, arr[i], { attachment: light }); break; }
+      }
+    } catch (e) {}
   }
 
   // hasSelfie é só uma marca de leitura (vem da view timeClockEntries_boot,
@@ -1746,10 +1892,21 @@
   // o preview ao editar), nunca em massa.
   function fetchAttachmentFull(table, id) {
     if (!supa) return Promise.resolve(null);
+    // anexo já no Storage e conhecido no cache: baixa direto, sem ler a linha
+    var cached = null;
+    try { cached = (_cache[table] || []).find(function (r) { return r && r.id === id; }); } catch (e) { cached = null; }
+    if (cached && cached.attachment && cached.attachment.path && supa.storage) {
+      return downloadAttachment(cached.attachment).catch(function (err) {
+        console.error("Erro ao baixar anexo do Storage (" + cached.attachment.path + ")", err);
+        return null;
+      });
+    }
     return supa.from(table).select("data").eq("id", id).then(function (res) {
       if (res.error) throw res.error;
       var rec = res.data && res.data[0] && res.data[0].data;
-      return (rec && rec.attachment) || null;
+      var att = (rec && rec.attachment) || null;
+      if (att && att.path && !att.dataUrl && supa.storage) return downloadAttachment(att);
+      return att;
     }).catch(function (err) {
       console.error("Erro ao buscar anexo completo (tabela " + table + ", id " + id + ")", err);
       return null;
@@ -2409,6 +2566,55 @@
     // falhar).
     getAttachmentFull: function (table, id) {
       return fetchAttachmentFull(table, id);
+    },
+
+    // Migração única (08/12/2026): tira os anexos antigos de dentro das linhas
+    // e leva para o Storage, um por vez e com pausa (não pesa o banco). Só
+    // troca a linha depois de conferir que o arquivo está no Storage, com o
+    // mesmo tamanho; e só se ninguém alterou a linha no meio (updated_at).
+    // Devolve { moved, skipped, failed, bytes }.
+    migrateAttachmentsToStorage: function (opts) {
+      opts = opts || {};
+      var tables = opts.tables || Object.keys(ATTACH_TABLES);
+      var pauseMs = opts.pauseMs == null ? 1500 : opts.pauseMs;
+      var report = { moved: 0, skipped: 0, failed: 0, bytes: 0, errors: [] };
+      var log = opts.onProgress || function () {};
+      function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+      return tables.reduce(function (prev, t) {
+        return prev.then(function () {
+          return Promise.resolve(supa.from(t).select("id").not("data->attachment->>dataUrl", "is", null)).then(function (res) {
+            if (res.error) throw res.error;
+            var ids = (res.data || []).map(function (r) { return r.id; });
+            log({ table: t, total: ids.length });
+            return ids.reduce(function (p2, id) {
+              return p2.then(function () {
+                return Promise.resolve(supa.from(t).select("data, updated_at").eq("id", id)).then(function (r1) {
+                  if (r1.error) throw r1.error;
+                  var row = r1.data && r1.data[0];
+                  var att = row && row.data && row.data.attachment;
+                  if (!att || typeof att.dataUrl !== "string" || att.dataUrl.indexOf("data:") !== 0) { report.skipped++; return; }
+                  return uploadAttachment(t, id, att).then(function (light) {
+                    if (!light) throw new Error("Storage indisponível (bucket \"" + ATTACH_BUCKET + "\")");
+                    return downloadAttachment(light).then(function (back) {
+                      if (!back.dataUrl || dataUrlToBlob(back.dataUrl).size !== dataUrlToBlob(att.dataUrl).size) throw new Error("conferência do arquivo no Storage falhou");
+                      var data2 = Object.assign({}, row.data, { attachment: light });
+                      return Promise.resolve(supa.from(t).update({ data: data2 }).eq("id", id).eq("updated_at", row.updated_at).select("id")).then(function (u) {
+                        if (u.error) throw u.error;
+                        if (!u.data || !u.data.length) { report.skipped++; return; } // alterado no meio: fica para a próxima rodada
+                        report.moved++; report.bytes += att.dataUrl.length;
+                        rememberUploaded(t, id, light);
+                        log({ table: t, id: id, moved: report.moved });
+                      });
+                    });
+                  });
+                }).catch(function (err) {
+                  report.failed++; report.errors.push(t + "/" + id + ": " + String((err && err.message) || err));
+                }).then(function () { return wait(pauseMs); });
+              });
+            }, Promise.resolve());
+          });
+        });
+      }, Promise.resolve()).then(function () { return report; });
     },
 
     // Carrega (sob demanda) a selfie das marcações de ponto informadas —
