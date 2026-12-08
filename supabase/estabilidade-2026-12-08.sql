@@ -12,7 +12,7 @@
 --     usar a view (antes buscava as linhas alteradas na tabela com o PDF);
 --  2. view sync_state: 1 consulta pequena diz o que mudou em todas as
 --     tabelas (antes eram ~8 consultas por aparelho a cada 15 s);
---  3. (opcional, não aplicado) remover índices GIN de "data" sem uso;
+--  3. remove os índices GIN de "data" sem uso (aplicado à parte, 08/12);
 --  4. cria o bucket "anexos" no Storage: os arquivos saem do banco.
 -- ============================================================
 
@@ -62,8 +62,8 @@ begin
   execute 'grant select on public.sync_state to anon, authenticated';
 end $$;
 
--- 3. (NÃO aplicado — pede confirmação manual) índices GIN de "data": 0 usos,
---    ~9 MB, só pesam a cada gravação. Para remover, rode à parte:
+-- 3. APLICADO em 08/12/2026 (autorizado pelo João): índices GIN de "data" removidos (0 usos,
+--    ~9 MB, só pesavam a cada gravação). Comando usado:
 --    do $$ declare r record; begin for r in select schemaname, indexname from pg_indexes
 --      where schemaname = 'public' and indexname ilike '%\_data\_gin\_idx' loop
 --      execute format('drop index if exists %I.%I', r.schemaname, r.indexname); end loop; end $$;
