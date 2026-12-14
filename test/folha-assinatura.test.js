@@ -145,12 +145,14 @@ const sync = fn => new Promise(res => fn((okk, msg) => res({ ok: okk, msg })));
 
   // ---- PDF ----
   const calls = []; let pages = 1, cur2 = 1;
-  const fakeDoc = { internal: { pageSize: { getWidth: () => 842, getHeight: () => 595 } }, setFont() {}, setFontSize() {}, setLineWidth() {}, line() {}, setTextColor() {}, addPage() { pages++; }, getNumberOfPages: () => pages, setPage(n) { cur2 = n; }, text(t) { calls.push(String(t)); } };
+  const fakeDoc = { internal: { pageSize: { getWidth: () => 842, getHeight: () => 595 } }, setFont() {}, setFontSize() {}, setLineWidth() {}, line() {}, setTextColor() {}, setDrawColor() {}, setFillColor() {}, rect() {}, addImage() {}, splitTextToSize(t) { return [String(t)]; }, addPage() { pages++; }, getNumberOfPages: () => pages, setPage(n) { cur2 = n; }, text(t) { calls.push(String(t)); } };
   FP.drawPdf(fakeDoc, [{ snap: s2.snapshot, sheet: s2 }]);
   const all = calls.join("\n");
   ok(/Assinado eletronicamente/.test(all) && /Vitória Rodrigues/.test(all) && /Luiza Gerente/.test(all), "PDF mostra as duas assinaturas");
   ok(all.indexOf(s2.hash) >= 0 && all.indexOf(FP.shortCode(s2.hash)) >= 0, "PDF mostra hash e código de verificação");
   ok(/Situação: Concluída/.test(all), "PDF mostra a situação");
+  ok(/GUITART & CO LTDA/.test(all) && /CNPJ 61\.794\.868\/0001-03/.test(all) && /Rua Buenos Aires, 470/.test(all), "PDF no papel timbrado (razão social, CNPJ e endereço)");
+  ok(/Controle mensal do banco de horas/.test(all) && /Saldo final acumulado/.test(all) && /Declaro estar ciente do saldo/.test(all), "PDF traz o controle mensal do banco de horas com a ciência");
   calls.length = 0; pages = 1;
   FP.drawPdf(fakeDoc, [{ snap: FP.buildSnapshot(store.employees[1], "2026-09", store.timeClockEntries, { generatedBy: "Admin" }), sheet: null }]);
   ok(!/Assinado eletronicamente/.test(calls.join("\n")) && /Assinatura do Funcionário/.test(calls.join("\n")), "rascunho sem assinatura mantém as linhas em branco");
