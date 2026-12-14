@@ -1298,6 +1298,23 @@ body[data-page="ponto"] .gap-16, body[data-page="ponto-gestao"] .gap-16 { gap: 1
   font-size: 13px; line-height: 1.45;
 }
 .fp-totals { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--gray-100, #f2f3f5); font-size: 13px; overflow-wrap: anywhere; }
+/* Controle mensal do banco de horas na folha de ponto (14/12/2026) */
+.fp-bank { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color, #e5e7eb); font-size: 13px; }
+.fp-bank-title { font-weight: 700; margin-bottom: 8px; }
+.fp-bank-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.fp-bank-grid div { display: flex; flex-direction: column; gap: 2px; }
+.fp-bank-grid span { font-size: 11px; color: var(--text-muted, #6b7280); }
+@media (max-width: 640px) { .fp-bank-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Relatório para a contabilidade (14/12/2026) */
+.rc-table input[type="text"], .rc-table input[type="number"] { width: 100%; min-width: 64px; }
+.rc-table td { vertical-align: top; }
+.rc-emp-card { border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+.rc-emp-card h4 { margin: 0 0 8px; }
+.rc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.rc-grid label { font-size: 12px; color: var(--text-muted, #6b7280); display: block; margin-bottom: 2px; }
+.rc-grid input { width: 100%; }
+.rc-auto { font-size: 11px; color: var(--text-muted, #6b7280); margin-top: 2px; }
+.rc-warn { background: #fff7e6; border: 1px solid #f3d19c; color: #8a5a00; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; margin-bottom: 8px; }
 .fp-table td, .fp-table th { font-size: 12.5px; }
 .fp-sign-summary { padding: 12px; border-radius: 8px; background: var(--gray-100, #f2f3f5); margin: 8px 0 14px; line-height: 1.7; }
 .fp-agree { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 14px; }
