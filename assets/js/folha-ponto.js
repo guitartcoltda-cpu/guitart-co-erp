@@ -305,20 +305,40 @@
     var endForRange = cutoff < range.end ? cutoff : range.end;
     var data = PC.espelho(emp.id, range.start, endForRange, emp, allEntries);
     var hasSched = PC.hasSchedule(emp);
+    // CONTROLE MENSAL DO BANCO DE HORAS (14/12/2026 — termo aditivo de banco
+    // de horas; a contabilidade pede controle mensal com ciência do
+    // empregado): saldo que vinha do mês anterior, créditos e débitos do mês
+    // e o saldo final. Vai no snapshot (e no hash) para a funcionária assinar.
+    var dPrev = new Date(range.start + "T00:00:00"); dPrev.setDate(dPrev.getDate() - 1);
+    var prevEnd = dPrev.getFullYear() + "-" + String(dPrev.getMonth() + 1).padStart(2, "0") + "-" + String(dPrev.getDate()).padStart(2, "0");
+    var prevMin = PC.espelho(emp.id, "2000-01-01", prevEnd, emp, allEntries, { fillDays: false }).totals.saldoMin;
+    var credMin = 0, debMin = 0;
+    data.days.forEach(function (d) {
+      var b = PC.dayBank(d).min;
+      if (d.status !== "completo" && !(d.adjustMin)) return;
+      var v = d.status === "completo" ? b : (d.adjustMin || 0);
+      if (v > 0) credMin += v; else debMin += v;
+    });
+    var monthMin = data.totals.saldoMin;
+    var bank = {
+      previous: PC.fmtHM(prevMin), credits: "+" + PC.fmtHM(credMin), debits: PC.fmtHM(debMin),
+      month: PC.fmtHM(monthMin), final: PC.fmtHM(prevMin + monthMin),
+      previousMin: prevMin, monthMin: monthMin, finalMin: prevMin + monthMin
+    };
     var note = "";
     if (hasSched) {
       note = "Folgas semanais (salão fechado): " + data.totals.folgaDays + " dia(s), sem desconto" +
         (data.totals.pendingDays ? " · Dias úteis sem registro, pendentes de justificativa: " + data.totals.pendingDays : "");
     }
     return {
-      v: 1,
+      v: 2,
       company: "Guitart & Co.",
       employeeId: emp.id,
       employeeName: emp.name,
       employeeRole: emp.role || "",
       monthKey: monthKey,
       monthLabel: capFirst(range.label),
-      scheduleText: hasSched ? "Jornada: " + PC.scheduleSummary(emp) : "Carga horária diária: " + (PC.dailyExpectedMin(emp) / 60) + "h",
+      scheduleText: hasSched ? "Jornada: " + (PC.scheduleSummaryForRange ? PC.scheduleSummaryForRange(emp, range.start, endForRange) : PC.scheduleSummary(emp)) : "Carga horária diária: " + (PC.dailyExpectedMin(emp) / 60) + "h",
       cutoff: cutoff,
       cutoffLabel: U.fmtDate(cutoff),
       toleranceMin: PC.PUNCH_TOLERANCE_MIN,
@@ -333,7 +353,9 @@
         pendingDays: data.totals.pendingDays || 0,
         folgaDays: data.totals.folgaDays || 0
       },
-      note: note
+      note: note,
+      bank: bank,
+      bankNotice: "Declaro estar ciente do saldo do meu banco de horas acima. As horas são compensadas em até 6 meses (folgas, redução de jornada ou saídas antecipadas), conforme o termo aditivo de banco de horas; o saldo positivo não compensado nesse prazo é pago como hora extra."
     };
   }
 
@@ -361,10 +383,10 @@
     }
 
     function ensureSpace(item, y, needed, withHeaders) {
-      if (y + needed <= pageHeight - 52) return y;
+      if (y + needed <= pageHeight - 60) return y;
       doc.addPage();
       mark(item);
-      var ny = 50;
+      var ny = drawLetterhead(doc) + 4;
       if (withHeaders) ny = drawColHeaders(ny);
       return ny;
     }
@@ -395,11 +417,11 @@
       var snap = item.snap, sheet = item.sheet;
       if (idx > 0) doc.addPage();
       mark(item);
-      var y = 46;
+      var y = drawLetterhead(doc);
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(15);
+      doc.setFontSize(14);
       doc.setTextColor(0);
-      doc.text(snap.company + " — Folha de Ponto", marginX, y);
+      doc.text("Folha de Ponto", marginX, y);
       y += 20;
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
@@ -456,6 +478,28 @@
         doc.text(snap.note, COLS[0].x, y);
       }
 
+      if (snap.bank) {
+        y = ensureSpace(item, y, 78, false);
+        y += 18;
+        var bx = marginX, bw = tableEnd - marginX;
+        doc.setFillColor(244, 242, 238);
+        doc.rect(bx, y - 11, bw, 58, "F");
+        doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+        doc.text("Controle mensal do banco de horas", bx + 8, y + 1);
+        var cells = [["Saldo anterior", snap.bank.previous], ["Créditos no mês", snap.bank.credits], ["Débitos no mês", snap.bank.debits], ["Saldo do mês", snap.bank.month], ["Saldo final acumulado", snap.bank.final]];
+        var cw = (bw - 16) / cells.length;
+        cells.forEach(function (c, i) {
+          doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(100);
+          doc.text(c[0], bx + 8 + i * cw, y + 15);
+          doc.setFont("helvetica", "bold"); doc.setFontSize(10); doc.setTextColor(0);
+          doc.text(c[1], bx + 8 + i * cw, y + 28);
+        });
+        doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(60);
+        doc.text(snap.bankNotice || "", bx + 8, y + 41, { maxWidth: bw - 16 });
+        doc.setTextColor(0);
+        y += 50;
+      }
+
       y = ensureSpace(item, y, 150, false);
       y += 60;
       var sigs = (sheet && sheet.signatures) || {};
@@ -497,14 +541,61 @@
       var oi = items.indexOf(own);
       if (oi < 0) continue;
       doc.setPage(q);
+      drawLetterheadFooter(doc);
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7.5);
       doc.setTextColor(110);
       var left = own.sheet ? "Guitart & Co. · " + own.snap.employeeName + " · " + own.snap.monthLabel + " · Cód. " + shortCode(own.sheet.hash) : "Guitart & Co. · " + own.snap.employeeName + " · " + own.snap.monthLabel;
-      doc.text(left, marginX, pageHeight - 22);
-      doc.text("Página " + perItemIdx[q] + " de " + perItemCount[oi], tableEnd, pageHeight - 22, { align: "right" });
+      doc.text(left, marginX, pageHeight - 24);
+      doc.text("Página " + perItemIdx[q] + " de " + perItemCount[oi], tableEnd, pageHeight - 24, { align: "right" });
       doc.setTextColor(0);
     }
+  }
+
+  // PAPEL TIMBRADO (14/12/2026): logo + razão social/CNPJ no topo e endereço
+  // no rodapé de toda página. O logo é carregado uma vez (assíncrono); se
+  // ainda não chegou na hora do PDF, sai só o texto.
+  var LETTERHEAD = {
+    name: "GUITART & CO LTDA",
+    cnpj: "CNPJ 61.794.868/0001-03",
+    address: "Rua Buenos Aires, 470 – Pitangueiras – Guarujá/SP – CEP 11410-010 · (13) 8222-5005 · guitartco2025@gmail.com",
+    logoUrl: "assets/img/logo-guitart-print.png",
+    logo: null, ratio: 315 / 1050
+  };
+  function loadLetterheadLogo() {
+    if (LETTERHEAD.logo || LETTERHEAD._loading || typeof fetch !== "function" || typeof FileReader === "undefined") return LETTERHEAD._loading || Promise.resolve(LETTERHEAD.logo);
+    LETTERHEAD._loading = fetch(LETTERHEAD.logoUrl).then(function (r) { if (!r.ok) throw new Error("logo"); return r.blob(); }).then(function (b) {
+      return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { LETTERHEAD.logo = fr.result; res(fr.result); }; fr.onerror = function () { res(null); }; fr.readAsDataURL(b); });
+    }).catch(function () { LETTERHEAD._loading = null; return null; });
+    return LETTERHEAD._loading;
+  }
+  try { if (global.document) loadLetterheadLogo(); } catch (e) {}
+
+  // Cabeçalho timbrado; devolve o y onde o conteúdo começa.
+  function drawLetterhead(doc, y0) {
+    var w = doc.internal.pageSize.getWidth(), cx = w / 2, y = y0 || 22;
+    if (LETTERHEAD.logo) {
+      var lw = 118, lh = lw * LETTERHEAD.ratio;
+      try { doc.addImage(LETTERHEAD.logo, "PNG", cx - lw / 2, y, lw, lh); y += lh + 9; } catch (e) { y += 4; }
+    } else {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(20);
+      doc.text("Guitart & Co.", cx, y + 14, { align: "center" }); y += 22;
+    }
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(110);
+    doc.text(LETTERHEAD.name + "  ·  " + LETTERHEAD.cnpj, cx, y, { align: "center" });
+    y += 7;
+    doc.setDrawColor(190); doc.setLineWidth(0.5);
+    doc.line(40, y, w - 40, y);
+    doc.setDrawColor(0); doc.setTextColor(0);
+    return y + 18;
+  }
+  function drawLetterheadFooter(doc) {
+    var w = doc.internal.pageSize.getWidth(), h = doc.internal.pageSize.getHeight();
+    doc.setDrawColor(190); doc.setLineWidth(0.5);
+    doc.line(40, h - 36, w - 40, h - 36);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(120);
+    doc.text(LETTERHEAD.address, w / 2, h - 12, { align: "center" });
+    doc.setDrawColor(0); doc.setTextColor(0);
   }
 
   function newDoc() {
@@ -665,7 +756,13 @@
     var tot = snap.totals;
     return '<div class="table-wrap"><table class="data-table table-cards fp-table"><thead><tr>' + head + '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<div class="fp-totals"><b>Total do período:</b> trabalhado ' + esc(tot.worked) + ' · extras ' + esc(tot.extra) + ' · faltantes ' + esc(tot.missing) + ' · <b>saldo ' + esc(tot.saldo) + '</b></div>' +
-      (snap.note ? '<div class="small text-muted mt-8">' + esc(snap.note) + '</div>' : '');
+      (snap.note ? '<div class="small text-muted mt-8">' + esc(snap.note) + '</div>' : '') +
+      (snap.bank ? '<div class="fp-bank"><div class="fp-bank-title">Controle mensal do banco de horas</div>' +
+        '<div class="fp-bank-grid">' +
+          [["Saldo anterior", snap.bank.previous], ["Créditos no mês", snap.bank.credits], ["Débitos no mês", snap.bank.debits], ["Saldo do mês", snap.bank.month], ["Saldo final", snap.bank.final]].map(function (c) {
+            return '<div><span>' + c[0] + '</span><b>' + esc(c[1]) + '</b></div>';
+          }).join("") +
+        '</div><div class="small text-muted mt-8">' + esc(snap.bankNotice || "") + '</div></div>' : '');
   }
 
   // Modal com a folha (visão em tela + PDF) e botões de assinar.
@@ -710,10 +807,11 @@
         '<div>Trabalhado: <b>' + esc(snap.totals.worked) + '</b></div>' +
         '<div>Extras: <b>' + esc(snap.totals.extra) + '</b> · Faltantes: <b>' + esc(snap.totals.missing) + '</b></div>' +
         '<div>Saldo do período: <b>' + esc(snap.totals.saldo) + '</b></div>' +
+        (snap.bank ? '<div>Banco de horas: anterior <b>' + esc(snap.bank.previous) + '</b> · no mês <b>' + esc(snap.bank.month) + '</b> · saldo final <b>' + esc(snap.bank.final) + '</b></div>' : '') +
         '<div class="small text-muted">Código do documento: ' + shortCode(sheet.hash) + '</div>' +
       '</div>' +
       '<label class="fp-agree"><input type="checkbox" id="fp-agree"> ' +
-        (role === "employee" ? 'Conferi os registros desta folha e estou de acordo.' : 'Conferi esta folha e confirmo, pela gerência, que os registros estão corretos.') + '</label>' +
+        (role === "employee" ? 'Conferi os registros desta folha e estou de acordo.' + (snap.bank ? ' Declaro ciência do saldo do meu banco de horas.' : '') : 'Conferi esta folha e confirmo, pela gerência, que os registros estão corretos.') + '</label>' +
       '<div class="small text-muted mt-8">Serão registrados: seu nome (' + esc(userName(u)) + '), data e hora, o aparelho usado e o código do documento.</div>';
     var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="fp-sign-go" disabled><i class="fa-solid fa-signature"></i> Assinar</button>';
     var box = global.Modal.open({ title: role === "employee" ? "Assinar minha folha de ponto" : "Assinar pela gerência", bodyHtml: body, footHtml: foot });
@@ -778,8 +876,8 @@
       '</select></div>' +
       '<div id="fpp-list"></div>' +
       '<div class="fp-warn mt-8"><b>Ao publicar:</b> o mês fica TRAVADO (ninguém edita, exclui, lança ou ajusta saldo daquele mês) e a folha aparece no Bater Ponto de cada colaboradora para assinar. Para destravar depois é preciso "reabrir" a folha.</div>';
-    var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="fpp-go"><i class="fa-solid fa-lock"></i> Fechar e Publicar</button>';
-    var box = global.Modal.open({ title: "Fechar e Publicar Folha de Ponto", bodyHtml: body, footHtml: foot, wide: true });
+    var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="fpp-go"><i class="fa-solid fa-paper-plane"></i> Fechar e Enviar</button>';
+    var box = global.Modal.open({ title: "Fechar e Enviar Folha de Ponto às Funcionárias", bodyHtml: body, footHtml: foot, wide: true });
     var sel = box.querySelector("#fpp-month");
     var list = box.querySelector("#fpp-list");
 
@@ -860,7 +958,7 @@
           '<div class="card-header-sub">Feche o mês, publique e acompanhe as duas assinaturas (colaboradora e gerência)</div></div>' +
         '<div class="card-body">' +
           '<div class="flex gap-12 mb-16" style="flex-wrap:wrap;align-items:flex-end;">' +
-            (canPublish() ? '<button class="btn btn-primary" id="fp-publish"><i class="fa-solid fa-lock"></i> Fechar e Publicar Folha</button>' : '<span class="small text-muted">Somente administradores publicam folhas; gerentes e administradores assinam.</span>') +
+            (canPublish() ? '<button class="btn btn-primary" id="fp-publish"><i class="fa-solid fa-paper-plane"></i> Fechar e Enviar às Funcionárias</button>' : '<span class="small text-muted">Somente administradores publicam folhas; gerentes e administradores assinam.</span>') +
             '<select id="fpm-month"><option value="">Todos os meses</option>' + Object.keys(months).sort().reverse().map(function (m) { return '<option value="' + m + '"' + (mgrState.month === m ? " selected" : "") + '>' + esc(months[m]) + '</option>'; }).join("") + '</select>' +
             '<select id="fpm-status"><option value="">Todas as situações</option>' + Object.keys(STATUS_META).map(function (k) { return '<option value="' + k + '"' + (mgrState.status === k ? " selected" : "") + '>' + STATUS_META[k].label + '</option>'; }).join("") + '</select>' +
             '<input type="search" id="fpm-search" placeholder="Buscar colaboradora" value="' + esc(mgrState.search) + '">' +
@@ -883,7 +981,7 @@
                 '<td class="tc-actions">' + acts + '</td>' +
               '</tr>';
             }).join("") + '</tbody></table></div>'
-            : '<div class="empty-state"><div class="es-icon"><i class="fa-solid fa-file-signature"></i></div><h4>Nenhuma folha publicada ainda</h4><p class="small text-muted">Quando terminar os ajustes de um mês, use "Fechar e Publicar Folha".</p></div>') +
+            : '<div class="empty-state"><div class="es-icon"><i class="fa-solid fa-file-signature"></i></div><h4>Nenhuma folha publicada ainda</h4><p class="small text-muted">Quando terminar os ajustes de um mês, use "Fechar e Enviar às Funcionárias".</p></div>') +
         '</div></div>';
       el.innerHTML = html;
 
@@ -958,6 +1056,10 @@
     deviceLabel: deviceLabel,
     buildSnapshot: buildSnapshot,
     drawPdf: drawPdf,
+    LETTERHEAD: LETTERHEAD,
+    loadLetterheadLogo: loadLetterheadLogo,
+    drawLetterhead: drawLetterhead,
+    drawLetterheadFooter: drawLetterheadFooter,
     newDoc: newDoc,
     downloadPdf: downloadPdf,
     statusOf: statusOf,

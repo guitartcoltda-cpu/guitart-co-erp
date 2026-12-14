@@ -86,16 +86,17 @@
         // horas negativas lançadas SEM usar o banco viram desconto em folha — pelo mês inteiro
         var full = FolhaCalc.monthInfo(monthKey);
         var monthFull = PontoCalc.espelho(emp.id, full.start, full.end, emp, allEntries).totals;
-        bank[emp.id] = { monthMin: month.saldoMin, totalMin: total.saldoMin, payMin: monthFull.adjustPayMin || 0 };
+        // + dias de falta injustificada / suspensão (horas previstas do dia, sem pagar)
+        bank[emp.id] = { monthMin: month.saldoMin, totalMin: total.saldoMin, payMin: (monthFull.adjustPayMin || 0) + (monthFull.unpaidMin || 0) };
       } catch (e2) { bank[emp.id] = null; }
     });
     cache = { monthKey: monthKey, commission: commission, bank: bank, range: r };
     return cache;
   }
 
-  function state(empId) {
+  function state(empId, mk) {
     var p = (DB.getSettings() || {}).payroll || {};
-    return ((p[monthKey] || {})[empId]) || { vales: {}, extras: [] };
+    return ((p[mk || monthKey] || {})[empId]) || { vales: {}, extras: [] };
   }
 
   function saveState(empId, patch) {
@@ -111,11 +112,11 @@
 
   // Candidatos a vale/adiantamento: despesas do mês ligadas ao funcionário cuja descrição
   // ou categoria lembra "vale"/"adiantamento" (a comissão tem categoria própria e fica de fora).
-  function valeCandidates(emp) {
-    var mi = FolhaCalc.monthInfo(monthKey);
+  function valeCandidates(emp, mk) {
+    var mi = FolhaCalc.monthInfo(mk || monthKey);
     var cats = {};
     DB.all("categories").forEach(function (c) { cats[c.id] = c.name || ""; });
-    var st = state(emp.id);
+    var st = state(emp.id, mk);
     // Com a regra de adiantamento (ex.: 40% do salário) ativa, o desconto do adiantamento já vem
     // calculado no holerite — os vales lançados ficam DESMARCADOS por padrão (senão descontaria 2x).
     var advanceRule = Number((emp.payroll || {}).advancePct) > 0;
@@ -148,9 +149,28 @@
       advancePct: cfg.advancePct || 0, vtPct: cfg.vtPct || 0, familyChildren: cfg.familyChildren || 0,
       commissionDevido: com ? com.devido : 0, commissionPago: com ? com.pago : 0,
       vales: valeCandidates(emp), extras: st.extras || [], bank: c.bank[emp.id],
-      hoursDiscountMin: c.bank[emp.id] ? c.bank[emp.id].payMin : 0
+      hoursDiscountMin: c.bank[emp.id] ? c.bank[emp.id].payMin : 0,
+      monthlyHours: monthlyDivisor(emp, monthKey)
     });
   }
+
+  // Divisor do valor-hora pela jornada vigente no fim do mês: horas semanais × 5
+  // (44h → 220, 42h → 210, 40h → 200 — Decreto 13.173/2026). Sem jornada: 220.
+  // Meses que terminam antes de 16/12/2026 (início da redução) seguem com 220,
+  // como no contrato de 44h da época — não muda o cálculo de meses passados.
+  function monthlyDivisor(emp, mk) {
+    try {
+      var end = FolhaCalc.monthInfo(mk).end;
+      if (end < "2026-12-16") return 220;
+      var wk = PontoCalc.weeklyExpectedMin(emp, end);
+      var d = Math.round(wk / 60 * 5);
+      return d >= 100 && d <= 220 ? d : 220;
+    } catch (e) { return 220; }
+  }
+
+  window.FolhaPagamentoDivisor = monthlyDivisor;
+  // usados pelo Relatório para a Contabilidade (relatorio-contabil.js)
+  window.FolhaPagamentoData = { payrollEmployees: function () { return payrollEmployees(); }, valeCandidates: valeCandidates, monthlyDivisor: monthlyDivisor, currentMonth: function () { return monthKey; } };
 
   function publishedSlip(emp) { return window.Holerite ? Holerite.activeSlip(emp.id, monthKey) : null; }
 

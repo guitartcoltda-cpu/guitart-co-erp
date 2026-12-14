@@ -233,7 +233,47 @@
         '<div class="hint">O almoço é flexível: pode ser tirado a qualquer hora, só a <b>duração</b> conta (tirar mais que o previsto desconta, menos soma). A janela é só uma referência. Entrada e saída fora do horário previsto entram no banco de horas, minuto a minuto. Dia desmarcado é folga semanal (salão fechado, sem desconto).</div>' +
         '<div id="em-sched-summary" class="small" style="margin-top:8px;font-weight:600;"></div>' +
       '</div>' +
+      (e ? '<div class="em-sched-from" style="margin-top:10px;">' +
+        '<label class="small">Se a jornada for alterada, a nova vale a partir de</label>' +
+        '<input type="date" id="em-sched-from" value="' + Utils.todayISO() + '" style="max-width:180px;">' +
+        (window.PontoCalc && PontoCalc.currentScheduleFrom && PontoCalc.currentScheduleFrom(e) ? '<div class="hint">Jornada atual em vigor desde ' + Utils.fmtDate(PontoCalc.currentScheduleFrom(e)) + '.</div>' : '') +
+        '<div class="hint">Os dias anteriores continuam calculados com a jornada antiga (banco de horas e folhas já fechadas não mudam).</div>' +
+      '</div>' : '') +
     '</div>';
+  }
+
+  // HISTÓRICO DE JORNADA (14/12/2026): ao mudar a jornada de quem já existe,
+  // a anterior fica guardada como "valeu até a véspera da nova" (ver
+  // PontoCalc.scheduleSourceFor). Devolve { changed, history, from } ou { error }.
+  function scheduleChangeFor(e, sched, fromIso) {
+    if (!e) return { changed: false };
+    var oldKey = JSON.stringify({ s: e.workSchedule || null, h: e.workSchedule ? null : Number(e.dailyWorkHours) || null });
+    var newKey = JSON.stringify({ s: sched.schedule || null, h: sched.schedule ? null : Number(sched.dailyWorkHours) || null });
+    if (oldKey === newKey) return { changed: false };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromIso || "")) return { error: "Informe a partir de quando vale a nova jornada" };
+    var sheetsAll = [];
+    try { sheetsAll = DB.all("timeSheets") || []; } catch (ex) { sheetsAll = []; }
+    if (sheetsAll.length) {
+      var fromMonth = fromIso.slice(0, 7);
+      var locked = sheetsAll.filter(function (sh) { return sh.employeeId === e.id && sh.status !== "cancelada" && sh.monthKey >= fromMonth; });
+      if (locked.length) return { error: "A folha de ponto de " + (locked[0].monthLabel || locked[0].monthKey) + " já foi fechada/enviada. Escolha uma data depois desse mês ou reabra a folha antes de mudar a jornada." };
+    }
+    var d = new Date(fromIso + "T00:00:00"); d.setDate(d.getDate() - 1);
+    var until = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    var hist = (Array.isArray(e.workScheduleHistory) ? e.workScheduleHistory : []).slice().sort(function (a, b) { return String(a.until).localeCompare(String(b.until)); });
+    var lastUntil = hist.length ? hist[hist.length - 1].until : null;
+    // versões que iam além da nova data terminam na véspera dela (a primeira delas cobre os dias antigos)
+    var out = [], seen = {};
+    hist.forEach(function (h) {
+      var u = h.until > until ? until : h.until;
+      if (seen[u]) return;
+      seen[u] = true;
+      out.push(Object.assign({}, h, { until: u }));
+    });
+    if (!lastUntil || lastUntil < until) {
+      out.push({ until: until, workSchedule: e.workSchedule || null, dailyWorkHours: e.dailyWorkHours != null ? e.dailyWorkHours : null, savedAt: new Date().toISOString() });
+    }
+    return { changed: true, history: out, from: fromIso };
   }
 
   // Lê o bloco de jornada do formulário. Devolve { ok:true, schedule, dailyWorkHours }
@@ -463,6 +503,9 @@
 
       var sched = readScheduleBlock(box);
       if (!sched.ok) { Toast.show(sched.error, "danger"); return; }
+      var schedFromEl = box.querySelector("#em-sched-from");
+      var schedChange = scheduleChangeFor(e, sched, schedFromEl ? schedFromEl.value : Utils.todayISO());
+      if (schedChange.error) { Toast.show(schedChange.error, "danger"); return; }
 
       // Acesso ao sistema (login) — validado antes de gravar qualquer coisa,
       // pra não deixar o funcionário salvo com um acesso pela metade.
@@ -502,6 +545,7 @@
         workSchedule: sched.schedule,
         photoDataUrl: photoDataUrl
       };
+      if (schedChange.changed) patch.workScheduleHistory = schedChange.history;
       // COMISSÃO CONGELADA (19/11/2026, decisão do João): mudar a taxa de
       // comissão vale só daqui para frente. Os atendimentos JÁ CONCLUÍDOS deste
       // profissional que ainda seguiam a taxa do cadastro (sem % própria)
@@ -519,6 +563,7 @@
         }
       }
       var savedEmp;
+      if (e && schedChange.changed) DB.log("Funcionário", "Jornada de " + name + " alterada a partir de " + Utils.fmtDate(schedChange.from) + ": " + PontoCalc.scheduleSummary({ workSchedule: sched.schedule, dailyWorkHours: sched.dailyWorkHours }) + " (dias anteriores seguem a jornada antiga)");
       if (e) { DB.update("employees", e.id, patch); savedEmp = DB.get("employees", e.id); DB.log("Funcionário", "Atualizou o funcionário " + name); Toast.show("Funcionário atualizado", "success"); }
       else { savedEmp = DB.insert("employees", patch); DB.log("Funcionário", "Cadastrou o funcionário " + name); Toast.show("Funcionário cadastrado", "success"); }
 
@@ -559,4 +604,6 @@
       });
     });
   }
+  // exposto só para os testes automatizados (test/jornada-5x2-contabilidade.test.js)
+  window.__FuncionariosJornada = { scheduleChangeFor: scheduleChangeFor };
 })();

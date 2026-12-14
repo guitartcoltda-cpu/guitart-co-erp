@@ -72,7 +72,13 @@
     falta_justificada: { label: "Falta Justificada", icon: "fa-user-slash", badge: "badge-warning" },
     atestado: { label: "Atestado Médico", icon: "fa-file-medical", badge: "badge-info" },
     folga_abono: { label: "Folga / Abono", icon: "fa-umbrella-beach", badge: "badge-gray" },
-    outro: { label: "Outra Ocorrência", icon: "fa-circle-info", badge: "badge-gray" }
+    outro: { label: "Outra Ocorrência", icon: "fa-circle-info", badge: "badge-gray" },
+    // 14/12/2026 — lançados só pela gestão (a tela da funcionária tem lista
+    // própria em ponto.js). O dia fica neutro no banco de horas e as horas
+    // previstas viram DESCONTO EM FOLHA (unpaidMin) — e entram no relatório
+    // mensal da contabilidade (faltas / suspensão / DSR).
+    falta_injustificada: { label: "Falta Injustificada", icon: "fa-user-xmark", badge: "badge-danger", unpaid: true, managerOnly: true },
+    suspensao: { label: "Suspensão Disciplinar", icon: "fa-ban", badge: "badge-danger", unpaid: true, managerOnly: true }
   };
 
   // Horas negativas (desconto) — ver cabeçalho. Não entra em PUNCH_TYPES nem
@@ -130,12 +136,42 @@
     return !!(employee && employee.workSchedule && employee.workSchedule.days && typeof employee.workSchedule.days === "object");
   }
 
+  // HISTÓRICO DE JORNADA (14/12/2026 — escala 5x2 do Decreto 13.173/2026):
+  // mudar a jornada não pode recalcular os dias já trabalhados com o horário
+  // antigo (banco de horas e folhas já fechadas). A jornada anterior fica em
+  // employee.workScheduleHistory = [{ until: "AAAA-MM-DD", workSchedule,
+  // dailyWorkHours }] — "valeu até `until`, inclusive". Para uma data, vale a
+  // primeira versão (em ordem de `until`) cujo `until` >= data; depois da
+  // última, vale a jornada atual (employee.workSchedule).
+  function scheduleSourceFor(employee, dateIso) {
+    var hist = employee && Array.isArray(employee.workScheduleHistory) ? employee.workScheduleHistory : null;
+    if (hist && hist.length && dateIso) {
+      var sorted = hist.filter(function (h) { return h && h.until; }).slice().sort(function (a, b) { return a.until.localeCompare(b.until); });
+      for (var i = 0; i < sorted.length; i++) {
+        if (dateIso <= sorted[i].until) return { workSchedule: sorted[i].workSchedule || null, dailyWorkHours: sorted[i].dailyWorkHours, until: sorted[i].until, historic: true };
+      }
+    }
+    return { workSchedule: employee ? employee.workSchedule || null : null, dailyWorkHours: employee ? employee.dailyWorkHours : null, historic: false };
+  }
+  // Data a partir da qual a jornada ATUAL vale (dia seguinte ao último `until`), ou null.
+  function currentScheduleFrom(employee) {
+    var hist = employee && Array.isArray(employee.workScheduleHistory) ? employee.workScheduleHistory : [];
+    var last = null;
+    hist.forEach(function (h) { if (h && h.until && (!last || h.until > last)) last = h.until; });
+    if (!last) return null;
+    var d = new Date(last + "T00:00:00");
+    d.setDate(d.getDate() + 1);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
   // Jornada prevista de um dia específico. null = funcionário sem horário
   // fixo (usa a carga horária diária única). { working:false } = folga
   // semanal. { working:true, ... } = dia de trabalho com horário.
   function scheduleFor(employee, dateIso) {
-    if (!hasSchedule(employee) || !dateIso) return null;
-    var ws = employee.workSchedule;
+    if (!dateIso) return null;
+    var src = scheduleSourceFor(employee, dateIso);
+    if (!hasSchedule({ workSchedule: src.workSchedule })) return null;
+    var ws = src.workSchedule;
     var lunchMin = Number(ws.lunchMin);
     if (!(lunchMin >= 0)) lunchMin = 0;
     var day = ws.days[String(weekdayOf(dateIso))];
@@ -163,7 +199,7 @@
       var sc = scheduleFor(employee, dateIso);
       if (sc) return sc.expectedMin;
     }
-    var h = employee && Number(employee.dailyWorkHours);
+    var h = dateIso ? Number(scheduleSourceFor(employee, dateIso).dailyWorkHours) : (employee && Number(employee.dailyWorkHours));
     if (!h || h <= 0) h = 8;
     return h * 60;
   }
@@ -182,8 +218,75 @@
     return earlyMinutes(employee, dateIso, saidaTimestamp) > EARLY_TOLERANCE_MIN;
   }
 
+  // Minutos previstos na semana que contém `dateIso` pela jornada vigente
+  // nessa data (soma dos 7 dias da semana daquela versão). Sem horário fixo:
+  // carga diária × 5. Usado para o divisor do valor-hora (40h → 200).
+  function weeklyExpectedMin(employee, dateIso) {
+    var src = scheduleSourceFor(employee, dateIso || isoOf(new Date()));
+    var emp = { workSchedule: src.workSchedule, dailyWorkHours: src.dailyWorkHours };
+    if (!hasSchedule(emp)) {
+      var h = Number(src.dailyWorkHours);
+      if (!h || h <= 0) h = 8;
+      return Math.round(h * 60 * 5);
+    }
+    var total = 0;
+    for (var wd = 0; wd < 7; wd++) {
+      var sc = scheduleFor(emp, nextDateWithWeekday(wd));
+      if (sc && sc.working) total += sc.expectedMin;
+    }
+    return total;
+  }
+
+  // Resumo das jornadas que valeram dentro de um período (ex.: um mês em que
+  // a jornada mudou): "até 15/12: ... | a partir de 16/12: ...".
+  function scheduleSummaryForRange(employee, startIso, endIso) {
+    var parts = [], cursor = startIso, guard = 0;
+    while (cursor && cursor <= endIso && guard++ < 24) {
+      var src = scheduleSourceFor(employee, cursor);
+      var emp = { workSchedule: src.workSchedule, dailyWorkHours: src.dailyWorkHours };
+      var stop = src.historic ? (src.until < endIso ? src.until : endIso) : endIso;
+      parts.push({ from: cursor, to: stop, text: scheduleSummary(emp) });
+      if (stop >= endIso) break;
+      var d = new Date(stop + "T00:00:00"); d.setDate(d.getDate() + 1); cursor = isoOf(d);
+    }
+    if (parts.length <= 1) return parts.length ? parts[0].text : scheduleSummary(employee);
+    function br(iso) { return iso.slice(8, 10) + "/" + iso.slice(5, 7); }
+    return parts.map(function (p, i) {
+      return (i === 0 ? "até " + br(p.to) : "a partir de " + br(p.from)) + ": " + p.text;
+    }).join(" | ");
+  }
+
+  // Minutos trabalhados no horário noturno (22:00–05:00, hora-relógio) de um
+  // dia já calculado por computeDay (entrada→saída menos o almoço batido que
+  // cair nesse horário). Só informativo (relatório da contabilidade).
+  function nightMinutes(d) {
+    if (!d || !d.entrada || !d.saida) return 0;
+    var a = new Date(d.entrada.timestamp).getTime(), b = new Date(d.saida.timestamp).getTime();
+    if (!(b > a)) return 0;
+    function overlapNight(x, y) {
+      var tot = 0, base = new Date(x); base.setHours(0, 0, 0, 0);
+      for (var k = -1; k <= 2; k++) {
+        var day0 = base.getTime() + k * 86400000;
+        // janela [22:00 do dia k, 05:00 do dia k+1]
+        var ws = day0 + 22 * 3600000, we = day0 + 29 * 3600000;
+        var s = Math.max(x, ws), e = Math.min(y, we);
+        if (e > s) tot += e - s;
+      }
+      return tot;
+    }
+    var ms = overlapNight(a, b);
+    if (d.saidaAlmoco && d.voltaAlmoco) {
+      var la = new Date(d.saidaAlmoco.timestamp).getTime(), lb = new Date(d.voltaAlmoco.timestamp).getTime();
+      if (lb > la) ms -= overlapNight(la, lb);
+    }
+    return Math.max(0, Math.round(ms / 60000));
+  }
+
   // Texto resumo da jornada, ex.: "Ter–Sáb · 09:40–19:00 · almoço 1h00 (12:00–13:00) · 8h20/dia".
   function scheduleSummary(employee) {
+    // só a jornada ATUAL do objeto (o histórico não entra no resumo — e as
+    // datas de referência abaixo são de 2024, que cairiam numa versão antiga)
+    employee = { workSchedule: employee && employee.workSchedule, dailyWorkHours: employee && employee.dailyWorkHours };
     if (!hasSchedule(employee)) return "Carga horária diária: " + (dailyExpectedMin(employee) / 60) + "h";
     var ws = employee.workSchedule;
     var groups = [], byKey = {};
@@ -242,7 +345,7 @@
   function computeDay(date, dayEntries, employee) {
     var occurrence = dayEntries.find(function (t) { return isOccurrenceType(t.type); }) || null;
     var sc = scheduleFor(employee, date);
-    var expectedMin = sc ? sc.expectedMin : dailyExpectedMin(employee);
+    var expectedMin = sc ? sc.expectedMin : dailyExpectedMin(employee, date);
     var punches = {};
     dayEntries.filter(function (t) { return isPunchType(t.type); }).forEach(function (t) {
       if (!punches[t.type]) punches[t.type] = t;
@@ -284,6 +387,7 @@
     if (occurrence) {
       result.status = occurrence.type;
       result.statusLabel = (OCCURRENCE_KINDS[occurrence.type] || {}).label || "Ocorrência";
+      result.unpaidMin = (OCCURRENCE_KINDS[occurrence.type] || {}).unpaid ? expectedMin : 0;
       return result;
     }
 
@@ -417,10 +521,11 @@
       acc.saldoMin += d.adjustMin || 0;
       acc.adjustMin += d.adjustMin || 0;
       acc.adjustPayMin += d.adjustPayMin || 0;
+      acc.unpaidMin += d.unpaidMin || 0;
       if (d.status === "folga_semanal") acc.folgaDays++;
       if (d.status === "sem_registro") acc.pendingDays++;
       return acc;
-    }, { workedMin: 0, extraMin: 0, missingMin: 0, saldoMin: 0, adjustMin: 0, adjustPayMin: 0, folgaDays: 0, pendingDays: 0 });
+    }, { workedMin: 0, extraMin: 0, missingMin: 0, saldoMin: 0, adjustMin: 0, adjustPayMin: 0, unpaidMin: 0, folgaDays: 0, pendingDays: 0 });
     return { days: days, totals: totals };
   }
 
@@ -478,6 +583,11 @@
     fmtClock: fmtClock,
     hasSchedule: hasSchedule,
     scheduleFor: scheduleFor,
+    scheduleSourceFor: scheduleSourceFor,
+    currentScheduleFrom: currentScheduleFrom,
+    weeklyExpectedMin: weeklyExpectedMin,
+    scheduleSummaryForRange: scheduleSummaryForRange,
+    nightMinutes: nightMinutes,
     isWorkingDay: isWorkingDay,
     scheduleSummary: scheduleSummary,
     fmtHM: fmtHM,

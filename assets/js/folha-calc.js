@@ -133,7 +133,8 @@
   //   extras: [{ kind: "provento"|"desconto", label, amount, taxable: bool }],
   //   bank: { monthMin, totalMin }  (informativo)
   //   hoursDiscountMin: minutos de "horas negativas" lançadas SEM usar o banco (viram desconto:
-  //     valor-hora = salário base ÷ TABLES.monthlyHours; reduz a base do INSS/IRRF)
+  //     valor-hora = salário base ÷ divisor; reduz a base do INSS/IRRF)
+  //   monthlyHours: divisor do valor-hora (opcional; padrão TABLES.monthlyHours = 220)
   //   advancePct: % do salário pago como "Adiantamento" (ex.: 40) — desconto no holerite
   //   vtPct: % do salário descontado de vale-transporte (ex.: 6)
   //   familyChildren: nº de filhos no salário-família
@@ -156,7 +157,10 @@
       if (x.kind === "provento" && num(x.amount) > 0) earnings.push({ code: "extra", num: 3, ref: "", label: x.label || "Outro provento", amount: round2(x.amount), taxable: x.taxable !== false });
     });
     var hoursMin = Math.max(0, Math.round(num(input.hoursDiscountMin)));
-    var hourly = TABLES.monthlyHours > 0 ? num(input.baseSalary) / TABLES.monthlyHours : 0;
+    // Divisor do valor-hora: o da jornada da funcionária quando informado
+    // (input.monthlyHours — ex.: 40h/semana → 200, Decreto 13.173/2026), senão 220.
+    var divisor = num(input.monthlyHours) > 0 ? num(input.monthlyHours) : TABLES.monthlyHours;
+    var hourly = divisor > 0 ? num(input.baseSalary) / divisor : 0;
     var hoursDiscount = hoursMin > 0 ? round2(Math.min(salary, hoursMin / 60 * hourly)) : 0;
     var taxableBase = round2(Math.max(0, earnings.reduce(function (s, e) { return s + (e.taxable ? e.amount : 0); }, 0) - hoursDiscount));
 
