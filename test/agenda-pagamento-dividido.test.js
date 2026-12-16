@@ -123,6 +123,39 @@ async function openConclude(t, id, which) {
     const a = t.store.appointments.find(x => x.id === "a1");
     ok(a.status === "concluido" && a.price === 300 && a.paymentSplit && a.paymentSplit.length === 2, "atendimento guarda a divisão do pagamento", a.paymentSplit);
     ok(t.w.Utils.machineFeeOf(cr).fee === 0 && t.w.Utils.machineFeeOf(px).fee === 0.99, "taxas: zero no crédito (cliente pagou), 0,99 no Pix");
+
+    // ---- depois de concluído: Ajustar Taxa / Maquininha ----
+    t.d.querySelector('[data-view="geral"]').click();
+    t.d.querySelector('[data-edit="a1"]').click();
+    await wait(20);
+    const ed = t.d.querySelector("#active-modal-overlay");
+    const adj = ed.querySelector("#am-adjust-fee");
+    ok(!!adj, "atendimento concluído tem o botão 'Ajustar Taxa / Maquininha' (master)");
+    adj.click();
+    await wait(20);
+    const af = t.d.querySelector("#active-modal-overlay");
+    const rowsAf = af.querySelectorAll(".af-row");
+    ok(rowsAf.length === 2, "lista os 2 pagamentos do atendimento");
+    const pixRow = Array.from(rowsAf).find(r => r.querySelector(".af-method").value === "Pix");
+    ok(/0,99%/.test(pixRow.querySelector(".af-fee").textContent), "mostra a taxa atual do Pix", pixRow.querySelector(".af-fee").textContent);
+    const chk = pixRow.querySelector(".af-payer"); chk.checked = true; fire(chk, "change");
+    ok(/cobrada do cliente/.test(pixRow.querySelector(".af-fee").textContent), "marcar mostra 'cobrada do cliente'");
+    af.querySelector("#af-save").click();
+    await wait(30);
+    ok(px.feePaidBy === "cliente" && px.amount === 100 && px.paymentMethod === "Pix", "Pix passa a ter a taxa cobrada do cliente; valor não muda", px);
+    ok(t.w.Utils.machineFeeOf(px).fee === 0, "taxa do salão some");
+  }
+
+  // ---------- não-master não vê o ajuste ----------
+  {
+    const t = boot();
+    t.store.appointments[0].status = "concluido";
+    t.w.CurrentUser.get = () => ({ id: "u2", role: "Recepcionista", firstName: "Rita", lastName: "R" });
+    await wait(80);
+    t.d.querySelector('[data-view="geral"]').click();
+    t.d.querySelector('[data-edit="a1"]').click();
+    await wait(20);
+    ok(!t.d.querySelector("#active-modal-overlay #am-adjust-fee"), "recepção não vê o botão de ajuste em atendimento concluído");
   }
 
   // ---------- validação: outras formas maiores que o total ----------
