@@ -2864,6 +2864,102 @@
   // valor cobrado do serviço nem gerar de novo o lançamento financeiro do
   // atendimento (que já existe desde a conclusão original) — só soma
   // consumo/produto extra a partir de agora.
+  // AJUSTAR TAXA / MAQUININHA DE ATENDIMENTO JÁ CONCLUÍDO (16/12/2026, pedido
+  // do João): "pode ser que algum profissional esqueça de flegar ao fechar" —
+  // depois de concluído, o master corrige, em cada pagamento (lançamento de
+  // receita) do atendimento: forma, parcelas, maquininha e se a taxa foi
+  // cobrada do cliente. Não muda valores nem o atendimento; só esses campos
+  // dos lançamentos (o que muda a taxa do salão e o desconto de taxa do
+  // profissional). Desconto de taxa já pago num fechamento não muda.
+  function openAdjustFeeModal(appt) {
+    if (Utils.apptConcludedLocked(appt)) { Toast.show(Utils.CONCLUDED_LOCK_MSG, "danger", 5000); return; }
+    var service = DB.get("services", appt.serviceId);
+    var client = DB.get("clients", appt.clientId);
+    var txns = DB.all("transactions").filter(function (t) { return t.type === "receita" && t.appointmentId === appt.id; })
+      .sort(function (x, y) { return (x.date || "").localeCompare(y.date || "") || String(x.createdAt || "").localeCompare(String(y.createdAt || "")); });
+    var head = '<div class="small text-muted mb-12">' + Utils.escapeHtml(service ? service.name : "Serviço") + ' — ' + Utils.escapeHtml(client ? client.name : "Cliente") + ' (' + Utils.fmtDate(appt.date) + ' ' + appt.time + ')</div>';
+    if (!txns.length) {
+      Modal.open({ title: "Ajustar Taxa / Maquininha", bodyHtml: head + '<div class="small text-muted">Este atendimento não tem pagamento lançado (parceria, pacote, cortesia ou sinal de outro atendimento).</div>', footHtml: '<button class="btn btn-secondary" data-close-modal>Fechar</button>' });
+      return;
+    }
+    var L = Utils.commissionLedger ? Utils.commissionLedger() : null;
+    var methods = paymentMethods().filter(function (p) { return !p.isParceria && !p.isPackage; });
+    var allMachines = DB.all("cardMachines");
+    function machineOpts(sel) {
+      return '<option value="">Maquininha do dia / média</option>' + allMachines.filter(function (m) { return m.active !== false || m.id === sel; })
+        .map(function (m) { return '<option value="' + m.id + '"' + (m.id === sel ? " selected" : "") + '>' + Utils.escapeHtml(m.name) + (m.active === false ? " (inativa)" : "") + '</option>'; }).join("");
+    }
+    var rowsHtml = txns.map(function (t, i) {
+      var paid = L && L.byKey["tax:" + t.id] && L.byKey["tax:" + t.id].closed;
+      var kind = t.isTip ? "Gorjeta" : (t.productId ? "Produto" : (t.isDeposit ? "Sinal" : "Serviço"));
+      return '<div class="af-row" data-i="' + i + '" style="border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;margin-bottom:10px;">' +
+        '<div class="flex items-center justify-between mb-8"><b>' + kind + ' · ' + Utils.fmtMoney(t.amount) + '</b><span class="small text-muted">' + Utils.fmtDate(t.date) + '</span></div>' +
+        '<div class="form-grid">' +
+          '<div class="form-field"><label>Forma</label><select class="af-method">' + Utils.withCurrentOption(methods.map(function (p) { return p.name; }), t.paymentMethod).map(function (n) { return '<option value="' + Utils.escapeHtml(n) + '"' + (n === t.paymentMethod ? " selected" : "") + '>' + Utils.escapeHtml(n) + '</option>'; }).join("") + '</select></div>' +
+          '<div class="form-field af-inst-f"><label>Parcelas</label><select class="af-inst">' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (n) { return '<option value="' + n + '"' + ((Number(t.installments) || 1) === n ? " selected" : "") + '>' + n + 'x' + (n === 1 ? " (à vista)" : "") + '</option>'; }).join("") + '</select></div>' +
+          '<div class="form-field af-mach-f"><label>Maquininha</label><select class="af-mach">' + machineOpts(t.cardMachineId || "") + '</select></div>' +
+          '<div class="form-field af-payer-f" style="align-self:end;"><label class="flex items-center gap-8" style="cursor:pointer;font-weight:600;"><input type="checkbox" class="af-payer" style="width:auto;"' + (t.feePaidBy === "cliente" ? " checked" : "") + '> <span>Taxa cobrada do cliente</span></label></div>' +
+        '</div>' +
+        '<div class="small af-fee" style="margin-top:6px;"></div>' +
+        (paid ? '<div class="small text-warning" style="margin-top:4px;"><i class="fa-solid fa-lock"></i> O desconto de taxa deste pagamento já entrou num fechamento de comissão pago — o valor pago não muda.</div>' : '') +
+      '</div>';
+    }).join("");
+    var body = head + '<div class="small text-muted mb-12">Corrija a maquininha, as parcelas ou se a taxa foi cobrada do cliente. Os valores não mudam; a taxa do salão e o desconto de taxa do profissional são recalculados.</div>' + rowsHtml;
+    var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="af-save">Salvar ajustes</button>';
+    var box = Modal.open({ title: "Ajustar Taxa / Maquininha", wide: true, bodyHtml: body, footHtml: foot });
+    function readRow(row, t) {
+      var method = row.querySelector(".af-method").value;
+      var isCredit = method === "Cartão de Crédito";
+      var usesMachine = isCredit || method === "Cartão de Débito" || method === "Pix";
+      return {
+        paymentMethod: method,
+        installments: isCredit ? (parseInt(row.querySelector(".af-inst").value, 10) || 1) : null,
+        cardMachineId: usesMachine ? (row.querySelector(".af-mach").value || null) : null,
+        feePaidBy: usesMachine && row.querySelector(".af-payer").checked ? "cliente" : null,
+        _isCredit: isCredit, _usesMachine: usesMachine
+      };
+    }
+    function syncRow(row) {
+      var t = txns[Number(row.getAttribute("data-i"))];
+      var d = readRow(row, t);
+      row.querySelector(".af-inst-f").style.display = d._isCredit ? "" : "none";
+      row.querySelector(".af-mach-f").style.display = d._usesMachine ? "" : "none";
+      row.querySelector(".af-payer-f").style.display = d._usesMachine ? "" : "none";
+      var f = Utils.machineFeeOf(Object.assign({}, t, { paymentMethod: d.paymentMethod, installments: d.installments, cardMachineId: d.cardMachineId, feePaidBy: d.feePaidBy }));
+      var el = row.querySelector(".af-fee");
+      if (d.feePaidBy) el.innerHTML = '<span class="text-success">Taxa cobrada do cliente — sem custo para o salão.</span>';
+      else if (f.fee > 0) el.innerHTML = 'Taxa: ' + Utils.escapeHtml(f.machine ? f.machine.name : "") + ' ' + String(Math.round(f.rate * 1000) / 1000).replace(".", ",") + '% = <b>' + Utils.fmtMoney(f.fee) + '</b> (paga pelo salão' + (f.machine ? "" : "; sem maquininha definida") + ')';
+      else el.innerHTML = '<span class="text-muted">Sem taxa.</span>';
+    }
+    Utils.qsa(".af-row", box).forEach(function (row) {
+      row.addEventListener("change", function () { syncRow(row); });
+      syncRow(row);
+    });
+    box.querySelector("#af-save").addEventListener("click", function () {
+      var changes = [];
+      Utils.qsa(".af-row", box).forEach(function (row) {
+        var t = txns[Number(row.getAttribute("data-i"))];
+        var d = readRow(row, t);
+        var patch = { paymentMethod: d.paymentMethod, installments: d.installments, cardMachineId: d.cardMachineId, feePaidBy: d.feePaidBy };
+        var before = { paymentMethod: t.paymentMethod, installments: t.installments || null, cardMachineId: t.cardMachineId || null, feePaidBy: t.feePaidBy || null };
+        if (JSON.stringify(before) === JSON.stringify(patch)) return;
+        changes.push({ t: t, patch: patch, before: before });
+      });
+      if (!changes.length) { Toast.show("Nada foi alterado", "info"); return; }
+      var mName = function (id) { var m = id ? DB.get("cardMachines", id) : null; return m ? m.name : "do dia"; };
+      DB.batch(function () { changes.forEach(function (c) { DB.update("transactions", c.t.id, c.patch); }); });
+      DB.log("Agenda", "Ajustou a taxa/maquininha do atendimento concluído " + (service ? service.name : "") + " - " + (client ? client.name : "") + " (" + Utils.fmtDate(appt.date) + "): " +
+        changes.map(function (c) {
+          return Utils.fmtMoney(c.t.amount) + " " + c.before.paymentMethod + (c.before.installments > 1 ? " " + c.before.installments + "x" : "") + " / " + mName(c.before.cardMachineId) + (c.before.feePaidBy ? " / taxa do cliente" : "") +
+            " → " + c.patch.paymentMethod + (c.patch.installments > 1 ? " " + c.patch.installments + "x" : "") + " / " + mName(c.patch.cardMachineId) + (c.patch.feePaidBy ? " / taxa do cliente" : " / taxa do salão");
+        }).join("; "));
+      if (Utils.invalidateCommissionLedger) Utils.invalidateCommissionLedger();
+      Modal.close();
+      Toast.show("Taxa/maquininha ajustada (" + changes.length + " pagamento" + (changes.length === 1 ? "" : "s") + ")", "success");
+      render();
+    });
+  }
+
   function openAddInsumoModal(appt) {
     if (Utils.apptConcludedLocked(appt)) { Toast.show(Utils.CONCLUDED_LOCK_MSG, "danger", 5000); return; }
     var service = DB.get("services", appt.serviceId);
@@ -3171,7 +3267,8 @@
       // A pedido do usuário: antes não havia nenhuma forma de lançar
       // insumo/produto num atendimento já concluído por aqui (só existia
       // dentro do fluxo de "Concluir" em si) — ver openAddInsumoModal acima.
-      extraActions = '<button class="btn btn-outline" id="am-add-insumo" type="button"><i class="fa-solid fa-box"></i> Lançar Insumo/Produto</button>';
+      extraActions = '<button class="btn btn-outline" id="am-add-insumo" type="button"><i class="fa-solid fa-box"></i> Lançar Insumo/Produto</button>' +
+        '<button class="btn btn-outline" id="am-adjust-fee" type="button"><i class="fa-solid fa-credit-card"></i> Ajustar Taxa / Maquininha</button>';
     }
     var delBtn = a ? '<button class="btn btn-ghost" id="am-delete" type="button" style="color:var(--color-danger);">Excluir</button>' : "";
     var foot = delBtn + extraActions + '<button class="btn btn-secondary" data-close-modal>Fechar</button><button class="btn btn-primary" id="am-save">Salvar Agendamento</button>';
@@ -3605,6 +3702,11 @@
         });
       });
     } else if (a && a.status === "concluido") {
+      box.querySelector("#am-adjust-fee").addEventListener("click", function () {
+        if (Utils.apptConcludedLocked(a)) { Toast.show(Utils.CONCLUDED_LOCK_MSG, "danger", 5000); return; }
+        Modal.close();
+        openAdjustFeeModal(a);
+      });
       box.querySelector("#am-add-insumo").addEventListener("click", function () {
         if (Utils.apptConcludedLocked(a)) { Toast.show(Utils.CONCLUDED_LOCK_MSG, "danger", 5000); return; }
         // Lançar insumo/produto muda o desconto de consumo do profissional —
@@ -4025,7 +4127,7 @@
       if (concludedLocked) {
         Array.prototype.forEach.call(lockBody.querySelectorAll("input, select, textarea, button"), function (el) { el.disabled = true; });
         Array.prototype.forEach.call(lockBody.querySelectorAll(".commission-request-row, #am-add-service, #am-new-client"), function (el) { el.style.display = "none"; });
-        ["#am-save", "#am-delete", "#am-add-insumo"].forEach(function (sel) { var el = box.querySelector(sel); if (el) el.remove(); });
+        ["#am-save", "#am-delete", "#am-add-insumo", "#am-adjust-fee"].forEach(function (sel) { var el = box.querySelector(sel); if (el) el.remove(); });
       }
     }
   }
