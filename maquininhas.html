@@ -72,6 +72,8 @@
   .mq-inst-cell label { font-size: 11px; color: var(--gray-500); font-weight: 600; }
   .mq-inst-cell input { width: 100%; padding: 6px 7px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); font-size: 12.5px; }
   @media (max-width: 900px) { .mq-inst-grid { grid-template-columns: repeat(3, 1fr); } }
+  .mq-week-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .mq-week-grid select, .mq-week-grid input { width: 100%; }
 </style>
 </head>
 <body data-page="maquininhas">
@@ -135,6 +137,8 @@
             <div class="card-header"><div><h3>Receita x Taxa Estimada por Forma de Pagamento</h3><div class="card-header-sub">Crédito e débito — período selecionado</div></div></div>
             <div class="card-body"><div id="chart-mq-pay"></div></div>
           </div>
+
+          <div class="card mb-16" id="mq-schedule"></div>
 
           <div class="card">
             <div class="card-header"><div><h3>Maquininhas Cadastradas</h3><div class="card-header-sub" id="mq-count-sub"></div></div></div>
