@@ -400,6 +400,7 @@
       '<div class="form-field"><label>Comissão (%)</label><input type="number" step="0.1" id="em-comm" value="' + (e ? e.commissionRate : 0) + '"></div>' +
       // 16/12/2026: parte do profissional nas taxas de maquininha dos atendimentos dele
       '<div class="form-field"><label>Paga das taxas de maquininha (%)</label><input type="number" step="1" min="0" max="100" id="em-feeshare" value="' + (e && e.machineFeeShare ? e.machineFeeShare.percent : "") + '" placeholder="0 = salão paga tudo"></div>' +
+      '<div class="form-field"><label>Paga dos insumos/produtos (%)</label><input type="number" step="1" min="0" max="100" id="em-consumo-share" value="' + (e && e.consumoSharePercent ? e.consumoSharePercent : "") + '" placeholder="padrão 50"></div>' +
       '<div class="form-field"><label>Desconto de taxas a partir de</label><input type="date" id="em-feeshare-from" value="' + (e && e.machineFeeShare && e.machineFeeShare.from ? e.machineFeeShare.from : Utils.todayISO()) + '"></div>' +
       '</div>' +
       '<div class="small text-muted mt-8">O CPF é usado, entre outras coisas, para restringir automaticamente o Extrato do Profissional — a pessoa que fizer login com esse CPF só enxerga a própria comissão lá.</div>' +
@@ -542,6 +543,7 @@
         hireDate: box.querySelector("#em-hire").value, birthday: box.querySelector("#em-birthday").value || null,
         baseSalary: Utils.moneyMaskToFloat(box.querySelector("#em-salary")),
         commissionRate: parseFloat(box.querySelector("#em-comm").value) || 0,
+        consumoSharePercent: (function () { var v = parseFloat(box.querySelector("#em-consumo-share").value); return v > 0 && v <= 100 ? v : null; })(),
         machineFeeShare: (function () {
           var pct = Math.max(0, Math.min(100, parseFloat(box.querySelector("#em-feeshare").value) || 0));
           return pct > 0 ? { percent: pct, from: box.querySelector("#em-feeshare-from").value || Utils.todayISO() } : null;

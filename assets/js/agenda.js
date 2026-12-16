@@ -1155,7 +1155,13 @@
   // atendimento avulso, Fechar Conta, sessão de pacote e lançamento
   // retroativo num atendimento já concluído).
   var _insumoRowSeq = 0;
-  function insumoRowHtml() {
+  // 16/12/2026: % padrão do custo do insumo para o profissional — o do
+  // cadastro dele (Funcionários → "Paga dos insumos/produtos (%)"), senão 50%.
+  function insumoDefaultPct(emp) {
+    var v = emp ? Number(emp.consumoSharePercent) : NaN;
+    return v > 0 && v <= 100 ? v : 50;
+  }
+  function insumoRowHtml(emp) {
     var id = "ir" + (++_insumoRowSeq);
     var consumoProducts = window.Consumo ? Consumo.produtosElegiveis() : [];
     return '<div class="sale-item-row insumo-item-row" data-row-id="' + id + '">' +
@@ -1173,7 +1179,7 @@
           '<span class="small text-muted ir-unit" style="min-width:24px;"></span>' +
         '</div></div>' +
         '<div class="form-field full ir-pct-wrap"><label>% do custo para o Profissional (o restante fica com o salão)</label>' +
-          '<input type="number" class="ir-pct" step="1" min="0" max="100" value="50"></div>' +
+          '<input type="number" class="ir-pct" step="1" min="0" max="100" value="' + insumoDefaultPct(emp) + '"></div>' +
       '</div>' +
       '<div class="small ir-split-preview"></div>' +
       '</div>';
@@ -1594,7 +1600,14 @@
   // pagamento (incluindo Pix) devolve null, e quem chama esconde o
   // detalhamento/seletor de maquininha por completo (mesmo tratamento que
   // Dinheiro/Parceria/Pacote já tinham).
+  // 16/12/2026: Pix volta a ter taxa QUANDO a maquininha escolhida cobra Pix
+  // (ex.: PagBank 0,99% — sexta e sábado). Sem maquininha escolhida, Pix
+  // continua sem taxa.
   function feeRateFor(payMethod, installments, machineId) {
+    if (payMethod === "Pix") {
+      var pm = machineId ? DB.get("cardMachines", machineId) : null;
+      return pm && Number(pm.feePixPercent) > 0 ? Number(pm.feePixPercent) : null;
+    }
     if (payMethod !== "Cartão de Crédito" && payMethod !== "Cartão de Débito") return null;
     function rateOf(m) {
       if (payMethod === "Cartão de Crédito") {
@@ -1624,10 +1637,19 @@
   // sempre que a maquininha da venda for conhecida (ver maquininhas.js).
   // Deixar em "Média das maquininhas ativas" (valor vazio) mantém o
   // comportamento de antes.
-  function machineSelectFieldHtml(prefix) {
+  // 16/12/2026: com `dateIso`, já vem marcada a maquininha do dia da semana
+  // (Maquininhas → Maquininha por Dia da Semana), se houver.
+  function weekdayMachineId(dateIso) {
+    var sc = Utils.cardMachineSchedule ? Utils.cardMachineSchedule() : null;
+    if (!sc || !dateIso || (sc.from && dateIso < sc.from)) return "";
+    var id = sc.days[String(new Date(dateIso + "T12:00:00").getDay())] || "";
+    return id && activeCardMachines().some(function (m) { return m.id === id; }) ? id : "";
+  }
+  function machineSelectFieldHtml(prefix, dateIso) {
     var active = activeCardMachines();
+    var pre = weekdayMachineId(dateIso);
     var options = '<option value="">Média das maquininhas ativas</option>' +
-      active.map(function (m) { return '<option value="' + m.id + '">' + Utils.escapeHtml(m.name) + '</option>'; }).join("");
+      active.map(function (m) { return '<option value="' + m.id + '"' + (m.id === pre ? " selected" : "") + '>' + Utils.escapeHtml(m.name) + '</option>'; }).join("");
     return '<div class="form-field" id="' + prefix + '-machine-field" style="display:none;"><label>Maquininha</label><select id="' + prefix + '-machine">' + options + '</select></div>';
   }
   // "Quem paga a taxa" (23/09/2026, a pedido do usuário): "O parcelamento
@@ -1640,11 +1662,13 @@
   // wireFeeBreakdown abaixo para como isso muda o detalhamento). Não se
   // aplica a Débito (não tem parcelamento) nem a Pix (nunca tem taxa).
   var FEE_PAYER_OPTIONAL_FROM_INSTALLMENTS = 3;
+  // 16/12/2026 (pedido do João): virou uma caixa de marcar, disponível em
+  // qualquer pagamento com taxa (débito, crédito de qualquer parcela, Pix na
+  // maquininha que cobra). Marcada = a taxa é cobrada do CLIENTE; desmarcada
+  // = o salão paga (padrão).
   function feePayerFieldHtml(prefix) {
-    return '<div class="form-field" id="' + prefix + '-payer-field" style="display:none;"><label>Quem paga a taxa da maquininha</label><select id="' + prefix + '-payer">' +
-      '<option value="salao">Salão (padrão)</option>' +
-      '<option value="cliente">Cliente</option>' +
-      '</select></div>';
+    return '<div class="form-field" id="' + prefix + '-payer-field" style="display:none;align-self:end;">' +
+      '<label class="flex items-center gap-8" style="cursor:pointer;font-weight:600;"><input type="checkbox" id="' + prefix + '-payer" style="width:auto;"> <span>Taxa da maquininha cobrada do cliente</span></label></div>';
   }
   function feeBreakdownHtml(prefix) {
     return '<div class="form-field full" id="' + prefix + '-fee-breakdown" style="display:none;">' +
@@ -1676,7 +1700,7 @@
     // (Cartão de Crédito, 3x ou mais) — fora disso, mesmo que o <select>
     // ainda guarde "cliente" de uma seleção anterior, o padrão "salao" vale.
     function payerIsClient() {
-      return !!(payerField && payerField.style.display !== "none" && payerSelect && payerSelect.value === "cliente");
+      return !!(payerField && payerField.style.display !== "none" && payerSelect && payerSelect.checked);
     }
     function sync() {
       var machineId = machineSelect ? machineSelect.value : "";
@@ -1689,11 +1713,7 @@
         return;
       }
       if (machineField) machineField.style.display = "";
-      var payerEligible = paySelect.value === "Cartão de Crédito" && installments >= FEE_PAYER_OPTIONAL_FROM_INSTALLMENTS;
-      if (payerField) {
-        payerField.style.display = payerEligible ? "" : "none";
-        if (!payerEligible && payerSelect) payerSelect.value = "salao";
-      }
+      if (payerField) payerField.style.display = "";
       var amount = getAmount() || 0;
       var fee = round2(amount * rate / 100);
       var clientPays = payerIsClient();
@@ -1719,13 +1739,142 @@
     }
     return {
       sync: sync,
-      getMachineId: function () { return (machineSelect && machineSelect.value) ? machineSelect.value : null; },
+      getMachineId: function () {
+        var pm = paySelect.value;
+        if (pm !== "Cartão de Crédito" && pm !== "Cartão de Débito" && pm !== "Pix") return null;
+        return (machineSelect && machineSelect.value) ? machineSelect.value : null;
+      },
       // feePaidBy (23/09/2026): só grava "cliente" quando o campo estava
       // elegível/visível E o usuário escolheu essa opção; senão devolve
       // null (não grava nada), mesma convenção de getMachineId — ausência
       // do campo no lançamento significa "salão paga", o padrão de sempre.
       getFeePaidBy: function () { return payerIsClient() ? "cliente" : null; }
     };
+  }
+
+  // ---------------- Pagamento em mais de uma forma (16/12/2026) ----------------
+  // Pedido do João: "criar a opção de pagar com 2 ou mais formas de
+  // pagamento, se a pessoa quiser usar 2 cartões ou pagar de outra forma".
+  // A forma escolhida no campo "Forma de Pagamento" é a PRIMEIRA; aqui se
+  // acrescentam as outras (forma, valor, parcelas, maquininha e se a taxa é
+  // do cliente). A primeira fica com o restante (total − outras). Cada forma
+  // vira um lançamento de receita próprio, ligado ao mesmo atendimento — por
+  // isso a taxa de cada cartão/Pix é calculada certa (e entra no desconto de
+  // taxas do profissional, quando houver).
+  function splitPaymentHtml(prefix) {
+    return '<div class="form-field full" id="' + prefix + '-split-wrap">' +
+      '<label class="flex items-center gap-8" style="cursor:pointer;font-weight:600;"><input type="checkbox" id="' + prefix + '-split-on" style="width:auto;"> <span>Pagar com mais de uma forma (ex.: 2 cartões, cartão + Pix)</span></label>' +
+      '<div id="' + prefix + '-split-box" style="display:none;margin-top:8px;">' +
+        '<div class="small mb-8" id="' + prefix + '-split-main"></div>' +
+        '<div id="' + prefix + '-split-rows"></div>' +
+        '<button type="button" class="btn btn-sm btn-outline" id="' + prefix + '-split-add"><i class="fa-solid fa-plus"></i> Adicionar outra forma</button>' +
+      '</div></div>';
+  }
+  function wireSplitPayments(box, prefix, methods, dateIso, getTotal, onChange) {
+    var on = box.querySelector("#" + prefix + "-split-on");
+    var wrap = box.querySelector("#" + prefix + "-split-wrap");
+    var panel = box.querySelector("#" + prefix + "-split-box");
+    var rowsEl = box.querySelector("#" + prefix + "-split-rows");
+    var mainEl = box.querySelector("#" + prefix + "-split-main");
+    var payable = methods.filter(function (p) { return !p.isParceria && !p.isPackage; });
+    var pre = weekdayMachineId(dateIso);
+    var machines = activeCardMachines();
+    function rowHtml() {
+      return '<div class="split-row" style="border:1px dashed var(--border-color);border-radius:8px;padding:8px 10px;margin-bottom:8px;"><div class="form-grid">' +
+        '<div class="form-field"><label>Forma</label><select class="sp-method">' + payable.map(function (p) { return '<option value="' + Utils.escapeHtml(p.name) + '">' + Utils.escapeHtml(p.name) + '</option>'; }).join("") + '</select></div>' +
+        '<div class="form-field"><label>Valor (R$)</label><input type="text" class="sp-amount" inputmode="decimal"></div>' +
+        '<div class="form-field sp-inst-f" style="display:none;"><label>Parcelas</label><select class="sp-inst">' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (n) { return '<option value="' + n + '">' + n + 'x' + (n === 1 ? " (à vista)" : "") + '</option>'; }).join("") + '</select></div>' +
+        '<div class="form-field sp-mach-f" style="display:none;"><label>Maquininha</label><select class="sp-mach"><option value="">Média das maquininhas ativas</option>' + machines.map(function (m) { return '<option value="' + m.id + '"' + (m.id === pre ? " selected" : "") + '>' + Utils.escapeHtml(m.name) + '</option>'; }).join("") + '</select></div>' +
+        '<div class="form-field sp-payer-f" style="display:none;align-self:end;"><label class="flex items-center gap-8" style="cursor:pointer;"><input type="checkbox" class="sp-payer" style="width:auto;"> <span>Taxa cobrada do cliente</span></label></div>' +
+        '<div class="form-field" style="align-self:end;"><button type="button" class="btn btn-sm btn-ghost sp-del"><i class="fa-solid fa-trash"></i> Remover</button></div>' +
+        '</div><div class="small text-muted sp-fee"></div></div>';
+    }
+    function rowData(row) {
+      var method = row.querySelector(".sp-method").value;
+      var isCredit = method === "Cartão de Crédito";
+      var usesMachine = isCredit || method === "Cartão de Débito" || method === "Pix";
+      var inst = isCredit ? (parseInt(row.querySelector(".sp-inst").value, 10) || 1) : null;
+      var machineId = usesMachine ? (row.querySelector(".sp-mach").value || null) : null;
+      var rate = feeRateFor(method, inst, machineId);
+      var payerVisible = rate !== null;
+      return {
+        method: method, amount: round2(Utils.moneyMaskToFloat(row.querySelector(".sp-amount")) || 0),
+        installments: inst, machineId: machineId, rate: rate,
+        feePaidBy: payerVisible && row.querySelector(".sp-payer").checked ? "cliente" : null,
+        isCredit: isCredit, usesMachine: usesMachine, payerVisible: payerVisible
+      };
+    }
+    function syncRow(row) {
+      var d = rowData(row);
+      row.querySelector(".sp-inst-f").style.display = d.isCredit ? "" : "none";
+      row.querySelector(".sp-mach-f").style.display = d.usesMachine ? "" : "none";
+      row.querySelector(".sp-payer-f").style.display = d.payerVisible ? "" : "none";
+      var feeEl = row.querySelector(".sp-fee");
+      if (d.rate === null || !(d.amount > 0)) { feeEl.textContent = ""; return; }
+      var fee = round2(d.amount * d.rate / 100);
+      feeEl.textContent = "Taxa da maquininha " + d.rate.toFixed(2) + "% = " + Utils.fmtMoney(fee) + (d.feePaidBy ? " (cobrada do cliente: total no cartão " + Utils.fmtMoney(round2(d.amount + fee)) + ")" : " (paga pelo salão)");
+    }
+    function rows() { return Utils.qsa(".split-row", rowsEl); }
+    function sum() { return on.checked ? round2(rows().reduce(function (s, r) { return s + rowData(r).amount; }, 0)) : 0; }
+    function refresh() {
+      var total = getTotal() || 0, extra = sum(), first = round2(total - extra);
+      if (!on.checked) { mainEl.innerHTML = ""; }
+      else if (first < -0.004) mainEl.innerHTML = '<span class="text-danger"><i class="fa-solid fa-triangle-exclamation"></i> As outras formas somam ' + Utils.fmtMoney(extra) + ', mais que o total a receber (' + Utils.fmtMoney(total) + ').</span>';
+      else mainEl.innerHTML = '<i class="fa-solid fa-circle-info"></i> Na forma de pagamento escolhida acima: <b>' + Utils.fmtMoney(Math.max(0, first)) + '</b> · nas outras formas abaixo: <b>' + Utils.fmtMoney(extra) + '</b> · total ' + Utils.fmtMoney(total);
+      if (onChange) onChange();
+    }
+    function addRow() {
+      rowsEl.insertAdjacentHTML("beforeend", rowHtml());
+      var row = rowsEl.lastElementChild;
+      var remaining = Math.max(0, round2((getTotal() || 0) - sum()));
+      Utils.wireMoneyMask(row.querySelector(".sp-amount"), rows().length === 1 ? round2(remaining / 2) : 0);
+      ["change", "input"].forEach(function (ev) { row.addEventListener(ev, function () { syncRow(row); refresh(); }); });
+      row.querySelector(".sp-del").addEventListener("click", function () { row.remove(); if (!rows().length) on.checked = false; panel.style.display = on.checked ? "" : "none"; refresh(); });
+      syncRow(row);
+    }
+    on.addEventListener("change", function () {
+      panel.style.display = on.checked ? "" : "none";
+      if (on.checked && !rows().length) addRow();
+      refresh();
+    });
+    box.querySelector("#" + prefix + "-split-add").addEventListener("click", function () { addRow(); refresh(); });
+    return {
+      sum: sum,
+      refresh: refresh,
+      isOn: function () { return on.checked && rows().length > 0; },
+      getExtras: function () {
+        if (!on.checked) return [];
+        return rows().map(rowData).map(function (d) {
+          return { method: d.method, amount: d.amount, installments: d.installments, machineId: d.machineId, feePaidBy: d.feePaidBy };
+        });
+      },
+      setVisible: function (v) { wrap.style.display = v ? "" : "none"; if (!v && on.checked) { on.checked = false; panel.style.display = "none"; refresh(); } }
+    };
+  }
+  // Divide o valor de cada forma extra entre os atendimentos de um Fechar
+  // Conta, na proporção do que cada um tem a receber (a última linha fica
+  // com o arredondamento).
+  function allocateSplitExtras(extras, lineCharges) {
+    var total = lineCharges.reduce(function (s, v) { return s + Math.max(0, v); }, 0);
+    var shares = lineCharges.map(function () { return []; });
+    var idxs = lineCharges.map(function (v, i) { return i; }).filter(function (i) { return lineCharges[i] > 0.004; });
+    if (!idxs.length || total <= 0) return shares;
+    extras.forEach(function (e) {
+      var remaining = e.amount;
+      idxs.forEach(function (i, k) {
+        var part = k === idxs.length - 1 ? round2(remaining) : round2(e.amount * lineCharges[i] / total);
+        remaining = round2(remaining - part);
+        if (part > 0.004) shares[i].push(Object.assign({}, e, { amount: part }));
+      });
+    });
+    return shares;
+  }
+  function splitTxnFrom(base, e, idx, count) {
+    return Object.assign({}, base, {
+      description: base.description + " (pagamento " + (idx + 2) + " de " + count + ")",
+      amount: e.amount, paymentMethod: e.method, installments: e.installments || null,
+      cardMachineId: e.machineId || null, feePaidBy: e.feePaidBy || null
+    });
   }
 
   // ---------------- Crédito do cliente ----------------
@@ -1934,7 +2083,7 @@
 
     var rowsEl = box.querySelector("#ps-insumo-rows");
     box.querySelector("#ps-add-insumo").addEventListener("click", function () {
-      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml());
+      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml(employee));
       wireInsumoRow(rowsEl.lastElementChild);
     });
 
@@ -2056,9 +2205,10 @@
       '<div class="form-field" id="cc-amount-wrap"><label>Valor Cobrado (R$)</label><input type="text" id="cc-amount"></div>' +
       '<div class="form-field"><label>Forma de Pagamento</label><select id="cc-pay">' + visiblePayMethods.map(function (p) { return '<option value="' + Utils.escapeHtml(p.name) + '">' + Utils.escapeHtml(p.name) + '</option>'; }).join("") + '</select></div>' +
       installmentsFieldHtml("cc") +
-      machineSelectFieldHtml("cc") +
+      machineSelectFieldHtml("cc", appt.date) +
       feePayerFieldHtml("cc") +
       feeBreakdownHtml("cc") +
+      splitPaymentHtml("cc") +
       '</div>' +
       '<div id="cc-parceria-block" class="form-grid" style="display:none;">' +
         '<div class="form-field full"><div class="small text-muted"><i class="fa-solid fa-circle-info"></i> Parceria: o cliente não paga por este atendimento. O valor acima serve só de base para dividir o custo entre o profissional e o salão.</div></div>' +
@@ -2099,7 +2249,9 @@
     var installmentsCtrl = wireInstallmentsField(box, "cc", paySelect);
     // Com sinal já recebido, só o RESTANTE passa pela maquininha/recebimento agora.
     function ccChargeNow() { return Math.max(0, round2((Utils.moneyMaskToFloat(amountInput) || 0) - dep.amount)); }
-    var feeCtrl = wireFeeBreakdown(box, "cc", paySelect, installmentsCtrl, function () { return ccChargeNow(); });
+    var split = null; // pagamento em mais de uma forma (ver wireSplitPayments)
+    var feeCtrl = wireFeeBreakdown(box, "cc", paySelect, installmentsCtrl, function () { return Math.max(0, round2(ccChargeNow() - (split ? split.sum() : 0))); });
+    split = wireSplitPayments(box, "cc", methods, appt.date, function () { return ccChargeNow(); }, function () { feeCtrl.sync(); });
     (function wireFeeSync() {
       var installmentsSelectEl = box.querySelector("#cc-installments");
       var machineSelectEl = box.querySelector("#cc-machine");
@@ -2141,6 +2293,7 @@
       if (isPkgPay) updatePackageInfo();
       recon.setVisible(!isParc && !isPkgPay);
       recon.refresh();
+      split.setVisible(!isParc && !isPkgPay);
     }
     paySelect.addEventListener("change", syncPayVisibility);
     function updateDepositBox() {
@@ -2151,13 +2304,13 @@
         ? "ATENÇÃO: o valor cobrado (" + Utils.fmtMoney(gross) + ") é menor que o sinal já recebido. Ajuste o valor cobrado ou corrija o sinal antes de concluir."
         : "Valor cobrado " + Utils.fmtMoney(gross) + " − sinal " + Utils.fmtMoney(dep.amount) + " = restante a receber agora: " + Utils.fmtMoney(round2(gross - dep.amount)) + ". O sinal não será cobrado nem lançado de novo.";
     }
-    amountInput.addEventListener("input", function () { recon.refresh(); updateDepositBox(); });
+    amountInput.addEventListener("input", function () { recon.refresh(); updateDepositBox(); split.refresh(); });
     syncPayVisibility();
     updateDepositBox();
 
     var rowsEl = box.querySelector("#cc-insumo-rows");
     box.querySelector("#cc-add-insumo").addEventListener("click", function () {
-      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml());
+      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml(employee));
       wireInsumoRow(rowsEl.lastElementChild);
     });
 
@@ -2180,6 +2333,10 @@
       if (dep.amount > 0 && amount + 0.004 < dep.amount) { Toast.show("O valor cobrado (" + Utils.fmtMoney(amount) + ") é menor que o sinal já recebido (" + Utils.fmtMoney(dep.amount) + "). Ajuste o valor cobrado ou corrija o sinal.", "danger", 7000); return; }
       var depApplied = dep.amount > 0 ? dep.amount : 0;
       var chargeNow = round2(amount - depApplied);       // o que entra como receita AGORA (restante)
+      var extras = (!isParceria && !isPkgPay) ? split.getExtras() : [];
+      var extrasSum = round2(extras.reduce(function (sm, e) { return sm + e.amount; }, 0));
+      if (extras.some(function (e) { return !(e.amount > 0); })) { Toast.show("Informe o valor de cada forma de pagamento extra (ou remova a que não vai usar)", "danger"); return; }
+      if (extrasSum > chargeNow + 0.004) { Toast.show("As outras formas de pagamento somam " + Utils.fmtMoney(extrasSum) + ", mais que o valor a receber agora (" + Utils.fmtMoney(chargeNow) + ")", "danger", 7000); return; }
       var rows = Utils.qsa(".insumo-item-row", rowsEl);
       var revendaCat = DB.findOne("categories", function (c) { return c.name === "Venda de Produtos"; });
       var comercialCc = DB.findOne("costCenters", function (c) { return c.key === "comercial"; });
@@ -2211,6 +2368,7 @@
         // é necessário aqui.
         var apptPatch = { status: "concluido", paymentMethod: (depApplied > 0 && chargeNow <= 0.004) ? (dep.method || payMethod) : payMethod, installments: installments };
         if (depApplied > 0) { apptPatch.depositApplied = true; apptPatch.depositAppliedAmount = depApplied; apptPatch.depositAmount = depApplied; apptPatch.depositTxnId = dep.txn.id; }
+        if (extras.length) apptPatch.paymentSplit = [{ method: payMethod, amount: round2(chargeNow - extrasSum), installments: installments }].concat(extras.map(function (e) { return { method: e.method, amount: e.amount, installments: e.installments }; }));
         if (isPkgPay) {
           apptPatch.price = packageDilutedValue;
           apptPatch.packagePurchaseId = chosenPurchase.id;
@@ -2275,8 +2433,14 @@
               employeeId: appt.employeeId, clientId: appt.clientId, appointmentId: appt.id, reconciled: false
             });
           }
+          mainRevenue = round2(Math.max(0, mainRevenue - extrasSum));
           // Sinal cobrindo o valor inteiro, ou cortesia (R$ 0,00): não há nada a
           // lançar agora — nunca cria lançamento de R$ 0,00.
+          var splitBase = {
+            type: "receita", description: service.name + " - " + client.name, date: appt.date, categoryId: category ? category.id : null, costCenterId: costCenter ? costCenter.id : null,
+            status: "pago", employeeId: appt.employeeId, clientId: appt.clientId, appointmentId: appt.id, reconciled: false
+          };
+          extras.forEach(function (e, ei) { DB.insert("transactions", splitTxnFrom(splitBase, e, ei, extras.length + 1)); });
           if (mainRevenue > 0.004) {
             var mainTxn = {
               type: "receita", description: service.name + " - " + client.name + (depApplied > 0 ? " (restante — sinal de " + Utils.fmtMoney(depApplied) + " já recebido)" : ""), amount: mainRevenue,
@@ -2336,6 +2500,7 @@
         (isPkgPay ? " consumindo a sessão " + packageSessionIndexForLog + " de " + chosenPurchase.sessionsTotal + " do pacote \"" + chosenPurchase.packageName + "\" (comissão sobre " + Utils.fmtMoney(packageDilutedValue) + ", sem cobrança nova)" :
          isParceria ? " como Parceria (divisão " + splitPct + "% profissional / " + round2(100 - splitPct) + "% salão, base " + Utils.fmtMoney(amount) + ")" : " (" + Utils.fmtMoney(amount) + (depApplied > 0 ? ", sendo " + Utils.fmtMoney(depApplied) + " já recebido de sinal e " + Utils.fmtMoney(chargeNow) + " recebido agora" : "") + ")") +
         (installments > 1 ? " em " + installments + "x no crédito" : "") +
+        (extras.length ? " — pago em " + (extras.length + 1) + " formas: " + payMethod + " " + Utils.fmtMoney(round2(chargeNow - extrasSum)) + ", " + extras.map(function (e) { return e.method + (e.installments > 1 ? " " + e.installments + "x" : "") + " " + Utils.fmtMoney(e.amount); }).join(", ") : "") +
         (isPackageSale && packagePurchase ? " — venda do pacote \"" + packagePurchase.packageName + "\" (comissão desta sessão sobre " + Utils.fmtMoney(appt.price) + ")" : "") +
         (rows.length ? " com " + rows.length + " item(ns) de insumo/produto" : ""));
       // Enfileira o pedido de avaliação por WhatsApp (envio manual, mesmo
@@ -2413,9 +2578,10 @@
         installmentsFieldHtml("ccg") +
         '<div class="form-field"><label>Total</label><input type="text" id="ccg-total" disabled></div>' +
         (groupDepTotal > 0 ? '<div class="form-field"><label>Restante a receber agora (total − sinais já recebidos)</label><input type="text" id="ccg-net" disabled></div>' : '') +
-        machineSelectFieldHtml("ccg") +
+        machineSelectFieldHtml("ccg", group[0].date) +
         feePayerFieldHtml("ccg") +
         feeBreakdownHtml("ccg") +
+        splitPaymentHtml("ccg") +
       '</div>' +
       reconciliationHtml("ccg", client);
 
@@ -2426,7 +2592,9 @@
     var installmentsCtrlG = wireInstallmentsField(box, "ccg", paySelectG);
     // Com sinais já recebidos, só o RESTANTE (total − sinais) passa pela maquininha/recebimento agora.
     function ccgChargeNow() { return Math.max(0, round2((Utils.moneyMaskToFloat(box.querySelector("#ccg-total")) || 0) - groupDepTotal)); }
-    var feeCtrlG = wireFeeBreakdown(box, "ccg", paySelectG, installmentsCtrlG, function () { return ccgChargeNow(); });
+    var splitG = null;
+    var feeCtrlG = wireFeeBreakdown(box, "ccg", paySelectG, installmentsCtrlG, function () { return Math.max(0, round2(ccgChargeNow() - (splitG ? splitG.sum() : 0))); });
+    splitG = wireSplitPayments(box, "ccg", methods, group[0].date, function () { return ccgChargeNow(); }, function () { feeCtrlG.sync(); });
 
     function isGroupParceria() { return isParceriaMethod(paySelectG.value, methods); }
 
@@ -2463,6 +2631,7 @@
       updateTotal();
       recon.setVisible(!isParc);
       recon.refresh();
+      splitG.setVisible(!isParc);
     }
     paySelectG.addEventListener("change", syncGroupParceriaVisibility);
     (function () {
@@ -2477,13 +2646,13 @@
     lines.forEach(function (l) {
       var amountInput = box.querySelector("#" + l.rowPrefix + "-amount");
       Utils.wireMoneyMask(amountInput, l.appt.price);
-      amountInput.addEventListener("input", function () { updateTotal(); recon.refresh(); });
+      amountInput.addEventListener("input", function () { updateTotal(); recon.refresh(); splitG.refresh(); });
       wireParceriaSplitRequest(box, { id: l.rowPrefix + "-parceria-pct", appt: l.appt, employee: l.employee });
       Utils.wireMoneyMask(box.querySelector("#" + l.rowPrefix + "-tip-emp"), 0);
       if (l.assistant) Utils.wireMoneyMask(box.querySelector("#" + l.rowPrefix + "-tip-asst"), 0);
       var rowsEl = box.querySelector("#" + l.rowPrefix + "-rows");
       box.querySelector('.ccg-add-insumo[data-target="' + l.rowPrefix + '-rows"]').addEventListener("click", function () {
-        rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml());
+        rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml(l.employee));
         wireInsumoRow(rowsEl.lastElementChild);
       });
     });
@@ -2511,6 +2680,15 @@
       // Sinal já recebido (ver depositForConclusion): não combina com Parceria
       // (cliente não paga) e não pode ser maior que o valor cobrado da linha.
       if (groupDepTotal > 0 && isParceria) { Toast.show("Há atendimentos com sinal já recebido neste Fechar Conta: não pode ser fechado como Parceria. Escolha uma forma de pagamento normal ou corrija o sinal.", "danger", 7000); return; }
+      // Pagamento em mais de uma forma: cada forma extra é dividida entre os
+      // atendimentos na proporção do que cada um tem a receber agora.
+      var extrasG = !isParceria ? splitG.getExtras() : [];
+      var extrasGSum = round2(extrasG.reduce(function (sm, e) { return sm + e.amount; }, 0));
+      var lineChargesG = lines.map(function (l) { return round2(chargedAmountFrom(box.querySelector("#" + l.rowPrefix + "-amount"), l.appt.price) - (l.dep.amount > 0 ? l.dep.amount : 0)); });
+      var totalChargeG = round2(lineChargesG.reduce(function (sm, v) { return sm + Math.max(0, v); }, 0));
+      if (extrasG.some(function (e) { return !(e.amount > 0); })) { Toast.show("Informe o valor de cada forma de pagamento extra (ou remova a que não vai usar)", "danger"); return; }
+      if (extrasGSum > totalChargeG + 0.004) { Toast.show("As outras formas de pagamento somam " + Utils.fmtMoney(extrasGSum) + ", mais que o valor a receber agora (" + Utils.fmtMoney(totalChargeG) + ")", "danger", 7000); return; }
+      var sharesG = allocateSplitExtras(extrasG, lineChargesG);
       for (var gi = 0; gi < lines.length; gi++) {
         var gl = lines[gi];
         var glAmount = chargedAmountFrom(box.querySelector("#" + gl.rowPrefix + "-amount"), gl.appt.price);
@@ -2530,7 +2708,7 @@
       // pessoa já cancelou nesse meio tempo (ver guardApptTransitionAll).
       guardApptTransitionAll(lines.map(function (l) { return l.appt.id; }), ["agendado"], function () {
       DB.batch(function () {
-        lines.forEach(function (l) {
+        lines.forEach(function (l, li) {
           var appt = l.appt, service = l.service;
           var amount = chargedAmountFrom(box.querySelector("#" + l.rowPrefix + "-amount"), appt.price);
           totalAmount += isParceria ? 0 : amount;
@@ -2544,6 +2722,9 @@
           var lineCharge = round2(amount - lineDep);   // restante a lançar agora (sinal já está lançado)
           var apptPatch = { status: "concluido", price: amount, paymentMethod: (lineDep > 0 && lineCharge <= 0.004) ? (l.dep.method || payMethod) : payMethod, installments: installments };
           if (lineDep > 0) { apptPatch.depositApplied = true; apptPatch.depositAppliedAmount = lineDep; apptPatch.depositAmount = lineDep; apptPatch.depositTxnId = l.dep.txn.id; }
+          var myShares = !isParceria ? sharesG[li] : [];
+          var mySharesSum = round2(myShares.reduce(function (sm, e) { return sm + e.amount; }, 0));
+          if (myShares.length) apptPatch.paymentSplit = [{ method: payMethod, amount: round2(lineCharge - mySharesSum), installments: installments }].concat(myShares.map(function (e) { return { method: e.method, amount: e.amount, installments: e.installments }; }));
           var splitPct = null;
           if (isParceria) {
             splitPct = resolvedParceriaSplitPercent(box, l.rowPrefix + "-parceria-pct", appt, l.employee);
@@ -2570,6 +2751,12 @@
               lineRevenue = round2(lineRevenue - take);
               pendingShortfall = round2(pendingShortfall - take);
             }
+            lineRevenue = round2(Math.max(0, lineRevenue - mySharesSum));
+            var lineSplitBase = {
+              type: "receita", description: (service ? service.name : "Atendimento") + " - " + client.name, date: appt.date, categoryId: category ? category.id : null, costCenterId: costCenter ? costCenter.id : null,
+              status: "pago", employeeId: appt.employeeId, clientId: appt.clientId, appointmentId: appt.id, reconciled: false
+            };
+            myShares.forEach(function (e, ei) { DB.insert("transactions", splitTxnFrom(lineSplitBase, e, ei, myShares.length + 1)); });
             // Sinal cobrindo a linha inteira, ou cortesia (R$ 0,00): nada a lançar agora.
             if (lineRevenue > 0.004) {
               var lineTxn = {
@@ -2647,7 +2834,8 @@
         }
       });
 
-      DB.log("Agenda", "Fechou conta consolidada de " + client.name + " (" + summaryParts.join(" + ") + ")" + (isParceria ? " como Parceria" : " — total " + Utils.fmtMoney(totalAmount) + (groupDepTotal > 0 ? " (sinais já recebidos: " + Utils.fmtMoney(groupDepTotal) + "; recebido agora: " + Utils.fmtMoney(round2(totalAmount - groupDepTotal)) + ")" : "")) + (insumoCount ? " com " + insumoCount + " item(ns) de insumo/produto" : ""));
+      DB.log("Agenda", "Fechou conta consolidada de " + client.name + " (" + summaryParts.join(" + ") + ")" + (isParceria ? " como Parceria" : " — total " + Utils.fmtMoney(totalAmount) + (groupDepTotal > 0 ? " (sinais já recebidos: " + Utils.fmtMoney(groupDepTotal) + "; recebido agora: " + Utils.fmtMoney(round2(totalAmount - groupDepTotal)) + ")" : "")) + (insumoCount ? " com " + insumoCount + " item(ns) de insumo/produto" : "") +
+        (extrasG.length ? " — pago em " + (extrasG.length + 1) + " formas: " + payMethod + " " + Utils.fmtMoney(round2(totalChargeG - extrasGSum)) + ", " + extrasG.map(function (e) { return e.method + (e.installments > 1 ? " " + e.installments + "x" : "") + " " + Utils.fmtMoney(e.amount); }).join(", ") : ""));
       // Um único pedido de avaliação por visita (não um por serviço), para
       // não mandar vários pedidos de avaliação seguidos para o mesmo
       // cliente por causa de um mesmo atendimento com vários serviços.
@@ -2696,7 +2884,7 @@
 
     var rowsEl = box.querySelector("#ai-insumo-rows");
     function addRow() {
-      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml());
+      rowsEl.insertAdjacentHTML("beforeend", insumoRowHtml(employee));
       wireInsumoRow(rowsEl.lastElementChild);
     }
     addRow();
