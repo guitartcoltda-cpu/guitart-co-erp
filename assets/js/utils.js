@@ -590,7 +590,97 @@
       DB.all("productConsumptions").forEach(function (c) {
         push("con:" + c.id, "con", c.employeeId, c.date, -(Number(c.employeeShare) || 0), c);
       });
+      // 16/12/2026: parte do profissional nas taxas de maquininha (desconto).
+      Utils.machineFeeShareItems(emps).forEach(function (f) {
+        push("tax:" + f.txn.id, "tax", f.employeeId, f.date, -f.amount, f);
+      });
       return items;
+    },
+
+    // ------------------------------------------------------------------
+    // TAXAS DE MAQUININHA (16/12/2026, pedido do João)
+    // - Maquininha de cada venda: a gravada no lançamento (cardMachineId);
+    //   sem ela, a do DIA DA SEMANA (settings.cardMachineSchedule =
+    //   { from, days: { "2": idMaq, ... } } — ex.: InfinitePay ter–qui,
+    //   PagBank sex–sáb), valendo a partir de `from`.
+    // - Taxa: Pix (feePixPercent), Débito (feeDebitPercent), Crédito (à vista
+    //   ou a parcela da Tabela de Parcelamento) + outras taxas. Sem taxa
+    //   quando o cliente pagou a taxa (feePaidBy "cliente") ou em
+    //   dinheiro/parceria/pacote.
+    // - Desconto na comissão: employee.machineFeeShare = { percent, from }
+    //   (ex.: Francisco, 60% a partir de 12/12/2026) — a parte do profissional
+    //   nas taxas das vendas dos atendimentos DELE (não entra gorjeta nem
+    //   venda de produto). O restante fica com o salão.
+    // ------------------------------------------------------------------
+    cardMachineSchedule: function () {
+      var s = global.DB && DB.getSettings ? (DB.getSettings() || {}).cardMachineSchedule : null;
+      return s && s.days ? s : null;
+    },
+    machineForTxn: function (t) {
+      if (!t || !global.DB) return null;
+      if (t.cardMachineId) { var m0 = DB.get("cardMachines", t.cardMachineId); if (m0) return m0; }
+      var sc = Utils.cardMachineSchedule();
+      if (!sc || !t.date || (sc.from && t.date < sc.from)) return null;
+      var wd = new Date(t.date + "T12:00:00").getDay();
+      var id = sc.days[String(wd)];
+      return id ? DB.get("cardMachines", id) : null;
+    },
+    machineRatePercent: function (t, m) {
+      if (!t || !m || t.feePaidBy === "cliente") return 0;
+      var num = function (v) { var n = Number(v); return isFinite(n) ? n : 0; };
+      var other = num(m.otherTaxesPercent);
+      if (t.paymentMethod === "Pix") return num(m.feePixPercent);
+      if (t.paymentMethod === "Cartão de Débito") return num(m.feeDebitPercent) + other;
+      if (t.paymentMethod === "Cartão de Crédito") {
+        var n = Number(t.installments) || 1;
+        var table = m.installmentFeesCredit || {};
+        var v = n > 1 ? table[String(n)] : undefined;
+        return ((v !== undefined && v !== null && v !== "") ? num(v) : num(m.feeCreditPercent)) + other;
+      }
+      return 0;
+    },
+    // { machine, rate, fee } de um lançamento de receita.
+    machineFeeOf: function (t) {
+      var m = Utils.machineForTxn(t);
+      var rate = Utils.machineRatePercent(t, m);
+      return { machine: m, rate: rate, fee: Math.round((Number(t.amount) || 0) * rate) / 100 };
+    },
+    machineFeeSharePercent: function (emp, dateIso) {
+      var cfg = emp && emp.machineFeeShare;
+      if (!cfg || !(Number(cfg.percent) > 0)) return 0;
+      if (cfg.from && dateIso && dateIso < cfg.from) return 0;
+      return Math.min(100, Number(cfg.percent));
+    },
+    // Itens de desconto (um por lançamento de receita) de quem tem
+    // machineFeeShare. Data do item = data do ATENDIMENTO (entra no mesmo
+    // fechamento do serviço). `emps` opcional (mapa id → funcionário).
+    machineFeeShareItems: function (emps) {
+      var out = [];
+      if (!global.DB || !DB.all) return out;
+      if (!emps) { emps = {}; DB.all("employees").forEach(function (e) { emps[e.id] = e; }); }
+      var sharers = Object.keys(emps).filter(function (id) { return emps[id] && emps[id].machineFeeShare && Number(emps[id].machineFeeShare.percent) > 0; });
+      if (!sharers.length) return out;
+      var appts = {};
+      DB.all("appointments").forEach(function (a) { if (a.status === "concluido" && sharers.indexOf(a.employeeId) !== -1) appts[a.id] = a; });
+      DB.all("transactions").forEach(function (t) {
+        if (t.type !== "receita" || !t.appointmentId || t.isTip || t.productId) return;
+        var a = appts[t.appointmentId];
+        if (!a || Utils.isParceriaAppt(a)) return;
+        var emp = emps[a.employeeId];
+        var pct = Utils.machineFeeSharePercent(emp, a.date);
+        if (!pct) return;
+        var f = Utils.machineFeeOf(t);
+        if (!(f.fee > 0)) return;
+        var amount = Math.round(f.fee * pct) / 100;
+        out.push({ employeeId: a.employeeId, date: a.date, txn: t, appt: a, machine: f.machine, rate: f.rate, fee: f.fee, percent: pct, amount: amount });
+      });
+      return out;
+    },
+    machineFeeShareForRange: function (employeeId, range) {
+      var items = Utils.machineFeeShareItems().filter(function (f) { return f.employeeId === employeeId && f.date >= range.start && f.date <= range.end; })
+        .sort(function (a, b) { return a.date.localeCompare(b.date) || String(a.appt.time || "").localeCompare(String(b.appt.time || "")); });
+      var total = Math.round(items.reduce(function (s, f) { return s + f.amount; }, 0) * 100) / 100;
+      return { total: total, items: items };
     },
     // Período coberto por um pagamento antigo (sem lista de itens).
     commissionPaymentCoverage: function (t) {

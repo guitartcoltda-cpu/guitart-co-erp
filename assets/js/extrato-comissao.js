@@ -260,7 +260,9 @@
     // Gorjetas (23/10/2026): repassadas 100% ao profissional, dentro do devido.
     var tips = Utils.tipsForRange(employeeId, range);
     var tipTotal = tips.total;
-    var devido = round2(baseComissao + bonusTotal + tipTotal - consumo.total - parceriaCostTotal);
+    // 16/12/2026: parte do profissional nas taxas de maquininha.
+    var mfee = Utils.machineFeeShareForRange ? Utils.machineFeeShareForRange(employeeId, range) : { total: 0, items: [] };
+    var devido = round2(baseComissao + bonusTotal + tipTotal - consumo.total - parceriaCostTotal - mfee.total);
     // "Já Recebido" soma todo pagamento de comissão que pertence ao período
     // em exibição — mesmo critério de comissoes.js (computeRows): quando o
     // período visto é "o mês" (De = dia 1, Até = fim do mês ou hoje, se o
@@ -295,7 +297,8 @@
       assistantDeductionTotal: assistantDeductionTotal, assistantDeductionItems: assistantDeductionItems,
       parceriaCostTotal: parceriaCostTotal, parceriaCostItems: parceriaCostItems,
       bonuses: bonuses, bonusTotal: bonusTotal, consumoTotal: consumo.total, consumoItems: consumo.items,
-      devido: devido, pago: pago, saldo: sm.aPagar, byService: byService, tipsReceived: tipsReceived, tipItems: tips.items
+      devido: devido, pago: pago, saldo: sm.aPagar, byService: byService, tipsReceived: tipsReceived, tipItems: tips.items,
+      machineFeeTotal: mfee.total, machineFeeItems: mfee.items
     };
   }
 
@@ -339,7 +342,8 @@
     var consumo = (window.Consumo ? Consumo.deductionFor(employeeId, monthKey) : { total: 0, items: [] });
     // Gorjetas do mês (23/10/2026) — mesma regra do cálculo do período.
     var monthTipTotal = Utils.tipsForRange(employeeId, { start: monthKey + "-01", end: lastDayOfMonth(monthKey) }).total;
-    var devido = round2(baseComissao + bonusTotal + monthTipTotal - consumo.total - parceriaCostTotal);
+    var monthFee = Utils.machineFeeShareForRange ? Utils.machineFeeShareForRange(employeeId, { start: monthKey + "-01", end: lastDayOfMonth(monthKey) }).total : 0;
+    var devido = round2(baseComissao + bonusTotal + monthTipTotal - consumo.total - parceriaCostTotal - monthFee);
     var smMonth = Utils.commissionSummary(employeeId, { start: monthKey + "-01", end: lastDayOfMonth(monthKey) });
     devido = round2(devido + smMonth.closedAdjustment);
     var pago = smMonth.pago;
@@ -366,7 +370,7 @@
   // (Utils.commissionLedger) — o mesmo do Comissionamento, então os dois
   // nunca divergem. Chaves dos itens: am/par/as + id do atendimento,
   // tip + id da gorjeta, bon + id do esporádico, con + id do consumo.
-  var KIND_LABEL = { am: "Atendimento", par: "Parceria", as: "Como assistente", tip: "Gorjeta", bon: "Esporádico", con: "Consumo" };
+  var KIND_LABEL = { am: "Atendimento", par: "Parceria", as: "Como assistente", tip: "Gorjeta", bon: "Esporádico", con: "Consumo", tax: "Taxa de maquininha" };
   function isAdminViewer() {
     var u = null;
     try { u = window.CurrentUser && window.CurrentUser.get && window.CurrentUser.get(); } catch (err) { u = null; }
@@ -409,6 +413,11 @@
     if (it.kind === "tip") { c = data.clients.find(function (x) { return x.id === ref.clientId; }); return c ? c.name : "Gorjeta"; }
     if (it.kind === "bon") return ref.description || "Comissionamento esporádico";
     if (it.kind === "con") { var p = DB.all("products").find(function (x) { return x.id === ref.productId; }); return p ? p.name : "Consumo de insumo"; }
+    if (it.kind === "tax") {
+      var ap = ref.appt || {};
+      c = data.clients.find(function (x) { return x.id === ap.clientId; });
+      return "Taxa de maquininha — " + (c ? c.name : "pagamento") + (ref.machine ? " (" + ref.machine.name + ")" : "");
+    }
     return "-";
   }
   function statusCell(key, L) { return '<td class="text-center">' + itemStatusHtml(key, L) + '</td>'; }
@@ -507,7 +516,8 @@
     if (data.bonuses.length) line("Comissionamento esporádico (" + data.bonuses.length + ")", data.bonusTotal);
     if (data.consumoTotal > 0.005) line("Desconto por consumo de insumos (" + data.consumoItems.length + ")", -data.consumoTotal);
     if (data.parceriaCostTotal > 0.005) line("Desconto por atendimentos em parceria (" + data.parceriaCostItems.length + ")", -data.parceriaCostTotal);
-    var parts = data.mainCommissionTotal + data.assistantCommissionTotal + data.tipsReceived + data.bonusTotal - data.consumoTotal - data.parceriaCostTotal;
+    if (data.machineFeeTotal > 0.005) line("Desconto de taxas de maquininha (" + data.machineFeeItems.length + ")", -data.machineFeeTotal, data.machineFeeItems[0].percent + "% da taxa de cada pagamento; o salão paga o restante");
+    var parts = data.mainCommissionTotal + data.assistantCommissionTotal + data.tipsReceived + data.bonusTotal - data.consumoTotal - data.parceriaCostTotal - (data.machineFeeTotal || 0);
     var adj = round2(data.devido - parts);
     if (Math.abs(adj) > 0.005) line("Ajuste de itens já pagos", adj, "itens alterados depois de pagos: vale o valor do pagamento");
     var sm = Utils.commissionSummary(data.employee.id, range, L);
@@ -564,6 +574,10 @@
     // desconto, igual ao desconto por consumo, só quando há algo a mostrar.
     if (data.parceriaCostTotal > 0) {
       kpis.push(kpi("Desconto por Parceria", "- " + Utils.fmtMoney(data.parceriaCostTotal), "fa-handshake", "#c23b3b", "#fbe6e6"));
+    }
+    if (data.machineFeeTotal > 0) {
+      kpis.push(kpi("Desconto de Taxas de Maquininha", "- " + Utils.fmtMoney(data.machineFeeTotal), "fa-credit-card", "#c23b3b", "#fbe6e6",
+        "Sua parte (" + data.machineFeeItems[0].percent + "%) nas taxas cobradas pelas maquininhas nos pagamentos dos seus atendimentos. O detalhe, pagamento a pagamento, está no analítico."));
     }
     // Repasse a Assistente (16/09/2026): igual ao desconto por consumo,
     // informativo e só aparece quando há algo a mostrar — o profissional que
@@ -826,6 +840,38 @@
               '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(it.amount) + '</td>' + statusCell("par:" + it.appointmentId, L) + '</tr>';
           }).join("") + '</tbody>' +
           '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Subtotal do desconto</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.parceriaCostTotal) + '</td><td></td></tr></tfoot>' +
+          '</table></div>';
+      }
+    }
+
+    // 16/12/2026 — desconto das taxas de maquininha, pagamento a pagamento
+    var feeEl = document.getElementById("ec-taxas");
+    if (feeEl) {
+      if (!data.machineFeeItems || !data.machineFeeItems.length) {
+        feeEl.innerHTML = '';
+        feeEl.style.display = "none";
+      } else {
+        feeEl.style.display = "";
+        var pctF = data.machineFeeItems[0].percent;
+        var feeSum = 0;
+        feeEl.innerHTML = '<div class="card-header"><div><h3>Desconto de Taxas de Maquininha</h3><div class="card-header-sub">Em cada pagamento dos seus atendimentos, a maquininha cobra uma taxa: ' + pctF + '% dela é sua e ' + round2(100 - pctF) + '% é do salão. Maquininha pelo dia da venda; taxas por bandeira usam a média cadastrada.</div></div></div>' +
+          '<div class="table-wrap"><table class="data-table">' +
+          '<thead><tr><th>Data</th><th>Cliente / Serviço</th><th>Forma / Maquininha</th><th class="text-right">Valor Pago</th><th class="text-right">Taxa</th><th class="text-right">Taxa (R$)</th><th class="text-right">Sua Parte</th><th class="text-center">Situação</th></tr></thead>' +
+          '<tbody>' + data.machineFeeItems.map(function (f) {
+            var c = data.clients.find(function (x) { return x.id === f.appt.clientId; });
+            var sv = data.services.find(function (x) { return x.id === f.appt.serviceId; });
+            var t = f.txn;
+            feeSum += f.fee;
+            var forma = t.paymentMethod + (t.paymentMethod === "Cartão de Crédito" ? " " + (Number(t.installments) || 1) + "x" : "");
+            return '<tr><td>' + Utils.fmtDate(f.date) + '</td>' +
+              '<td>' + Utils.escapeHtml(c ? c.name : "-") + '<div class="small text-muted">' + Utils.escapeHtml(sv ? sv.name : "") + '</div></td>' +
+              '<td>' + Utils.escapeHtml(forma) + '<div class="small text-muted">' + Utils.escapeHtml(f.machine ? f.machine.name : "-") + (t.isDeposit ? " · sinal" : "") + '</div></td>' +
+              '<td class="text-right text-num">' + Utils.fmtMoney(t.amount) + '</td>' +
+              '<td class="text-right text-num">' + String(round2(f.rate)).replace(".", ",") + '%</td>' +
+              '<td class="text-right text-num">' + Utils.fmtMoney(f.fee) + '</td>' +
+              '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(f.amount) + '</td>' + statusCell("tax:" + t.id, L) + '</tr>';
+          }).join("") + '</tbody>' +
+          '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Total</td><td class="text-right text-num">' + Utils.fmtMoney(round2(feeSum)) + '</td><td class="text-right text-num text-danger">- ' + Utils.fmtMoney(data.machineFeeTotal) + '</td><td></td></tr></tfoot>' +
           '</table></div>';
       }
     }

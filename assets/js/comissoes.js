@@ -349,13 +349,14 @@
     var consumoRows = [];
     var parceriaRows = [];
     var pagamentoRows = [];
+    var taxaRows = [];
 
     rows.forEach(function (r) {
       var e = r.employee;
       resumoRows.push([
         e.name, e.role, r.atendimentos, r.serviceRevenue,
         round2(r.mainCommissionTotal + r.assistantDeductionTotal), r.assistantDeductionTotal, r.assistantCommissionTotal,
-        r.baseComissao, r.bonusTotal, r.tipTotal || 0, r.consumoTotal, r.parceriaCostTotal,
+        r.baseComissao, r.bonusTotal, r.tipTotal || 0, r.consumoTotal, r.parceriaCostTotal, r.machineFeeTotal || 0,
         r.devido, r.pago, round2(Math.max(0, r.saldo)), commStatusLabel(r)
       ]);
 
@@ -428,6 +429,11 @@
         ]);
       });
 
+      (r.machineFeeItems || []).forEach(function (f) {
+        var c = clientsById[f.appt.clientId];
+        taxaRows.push([Utils.fmtDate(f.date), e.name, c ? c.name : "", f.txn.paymentMethod, Number(f.txn.installments) || 1, f.machine ? f.machine.name : "", f.txn.amount, round2(f.rate), f.fee, f.percent, f.amount]);
+      });
+
       paymentsFor(e.id).forEach(function (t) {
         pagamentoRows.push([
           Utils.fmtDate(t.date), e.name, t.amount, t.paymentMethod || "", t.description || "", t.attachment ? "Sim" : "Não"
@@ -458,7 +464,7 @@
       "Profissional", "Cargo", "Atendimentos", "Receita de Serviços",
       "Comissão como Principal (bruta)", "Repasse a Assistente(s)", "Comissão como Assistente",
       "Comissão do Período", "Comissionamento Esporádico (líquido)", "Gorjetas (100% repassadas)", "Consumo de Insumos",
-      "Atendimentos em Parceria (desconto)", "Total Devido", "Total Pago", "Saldo em Aberto", "Status"
+      "Atendimentos em Parceria (desconto)", "Taxas de Maquininha (desconto)", "Total Devido", "Total Pago", "Saldo em Aberto", "Status"
     ], resumoRows), "Resumo");
     XLSX.utils.book_append_sheet(wb, aoaSheet([
       "Data", "Hora", "Profissional", "Cargo", "Cliente", "Serviço", "Parceria",
@@ -477,6 +483,9 @@
     XLSX.utils.book_append_sheet(wb, aoaSheet([
       "Data/Hora", "Profissional", "Cliente", "Serviço", "Valor Base", "% Profissional", "Desconto"
     ], parceriaRows), "Parceria");
+    XLSX.utils.book_append_sheet(wb, aoaSheet([
+      "Data", "Profissional", "Cliente", "Forma", "Parcelas", "Maquininha", "Valor Pago", "Taxa %", "Taxa (R$)", "% Profissional", "Desconto do Profissional"
+    ], taxaRows), "Taxas de Maquininha");
     XLSX.utils.book_append_sheet(wb, aoaSheet([
       "Data", "Profissional", "Valor", "Forma de Pagamento", "Descrição", "Comprovante Anexado"
     ], pagamentoRows), "Pagamentos");
@@ -666,10 +675,12 @@
       var tips = Utils.tipsForRange(e.id, range);
       var tipTotal = tips.total;
       var sm = Utils.commissionSummary(e.id, range, ledger);
+      // 16/12/2026: parte do profissional nas taxas de maquininha (desconto).
+      var mfee = Utils.machineFeeShareForRange ? Utils.machineFeeShareForRange(e.id, range) : { total: 0, items: [] };
       // Devido = soma dos itens do período, com o valor do fechamento para o
       // que já foi pago (closedAdjustment ≠ 0 só quando um item já pago foi
       // alterado depois — o valor pago continua valendo, não é recalculado).
-      var devido = round2(baseComissao + bonusTotal + tipTotal - consumo.total - parceriaCostTotal + sm.closedAdjustment);
+      var devido = round2(baseComissao + bonusTotal + tipTotal - consumo.total - parceriaCostTotal - mfee.total + sm.closedAdjustment);
       var pago = sm.pago;
       return {
         employee: e, serviceRevenue: serviceRevenue, atendimentos: asMain.length,
@@ -677,6 +688,7 @@
         assistantDeductionTotal: assistantDeductionTotal,
         parceriaCostTotal: parceriaCostTotal, parceriaCostItems: parceriaCostItems,
         baseComissao: baseComissao, bonusTotal: bonusTotal, tipTotal: tipTotal, tipItems: tips.items, consumoTotal: consumo.total, consumoItems: consumo.items,
+        machineFeeTotal: mfee.total, machineFeeItems: mfee.items,
         // Saldo = o que AINDA falta pagar (itens em aberto). Valor "pago sem
         // item" (pagamento a mais / em duplicidade) entra em "Pago" e aparece
         // na auditoria, mas não vira crédito automático.
@@ -817,7 +829,7 @@
         var asstHintHtml = r.assistantDeductionTotal > 0.005
           ? '<div class="small text-danger">-' + Utils.fmtMoney(r.assistantDeductionTotal) + ' repasse assistente</div>'
           : '';
-        var netAdjust = round2(r.bonusTotal + (r.tipTotal || 0) - r.consumoTotal - r.parceriaCostTotal);
+        var netAdjust = round2(r.bonusTotal + (r.tipTotal || 0) - r.consumoTotal - r.parceriaCostTotal - (r.machineFeeTotal || 0));
         var adjustHtml;
         if (Math.abs(netAdjust) < 0.005) {
           adjustHtml = '<span class="small text-muted">—</span>';
@@ -828,6 +840,7 @@
         }
         // a nota de gorjeta vale para qualquer sinal do ajuste líquido (ex.: bônus negativo + gorjeta)
         if (r.tipTotal > 0.005) adjustHtml += '<div class="small text-muted">inclui ' + Utils.fmtMoney(r.tipTotal) + ' de gorjeta</div>';
+        if (r.machineFeeTotal > 0.005) adjustHtml += '<div class="small text-muted">inclui -' + Utils.fmtMoney(r.machineFeeTotal) + ' de taxas de maquininha</div>';
         return '<tr>' +
           '<td class="com-col-check">' + (r.saldo > 0.01 ? '<input type="checkbox" class="com-row-check" data-id="' + r.employee.id + '"' + (selectedIds[r.employee.id] ? " checked" : "") + '>' : "") + '</td>' +
           '<td><div class="flex items-center gap-8">' + Utils.avatarHtml(r.employee.name, r.employee.photoDataUrl) +
@@ -1057,6 +1070,7 @@
       tipsSectionHtml(row) +
       consumoSectionHtml(row) +
       parceriaSectionHtml(row) +
+      machineFeeSectionHtml(row) +
       '<div class="flex items-center justify-between mt-16 mb-8">' +
         '<h4 style="font-size:14px;">Comissionamento Esporádico do Período</h4>' +
         '<button type="button" class="btn btn-sm btn-outline" id="dm-add-bonus"><i class="fa-solid fa-plus"></i> Novo Lançamento</button>' +
@@ -1069,7 +1083,8 @@
       '<div class="flex justify-between mt-8 small text-success"><span>(−) Pago no Período<i class="fa-solid fa-circle-info kpi-info-icon" title="O que já foi de fato pago a este profissional dentro do período selecionado. Pode ser diferente do que ele ganhou nesse mesmo período, porque o pagamento é semanal e uma semana pode atravessar a virada do mês." style="text-transform:none;"></i></span><span class="text-num" id="dm-recap-pago">' + (row.pago > 0.005 ? "- " + Utils.fmtMoney(row.pago) : Utils.fmtMoney(0)) + '</span></div>' +
       '<div class="flex justify-between mt-8" style="font-weight:800;font-size:15px;border-top:1px solid var(--border-color);padding-top:10px;">' +
         '<span>Saldo em Aberto</span><span><span class="' + (row.saldo > 0.01 ? "text-danger" : "text-success") + '" id="dm-grand-saldo">' + Utils.fmtMoney(Math.max(0, row.saldo)) + '</span> <span id="dm-grand-status">' + commStatusBadgeHtml(row) + '</span></span>' +
-      '</div>';
+      '</div>' +
+      paymentsSectionHtml(employeeId);
 
     var box = Modal.open({ title: "Detalhes da Comissão — " + e.name, wide: true, bodyHtml: body });
 
@@ -1184,6 +1199,10 @@
     if (row.parceriaCostTotal > 0.005) {
       rowsHtml += '<div class="flex justify-between small mt-8 text-danger"><span>(−) Atendimentos em Parceria</span><span class="text-num">- ' + Utils.fmtMoney(row.parceriaCostTotal) + '</span></div>';
     }
+    if (row.machineFeeTotal > 0.005) {
+      var pctTxt = row.machineFeeItems.length ? row.machineFeeItems[0].percent + "% " : "";
+      rowsHtml += '<div class="flex justify-between small mt-8 text-danger"><span>(−) Taxas de maquininha (' + pctTxt + 'por conta do profissional)</span><span class="text-num">- ' + Utils.fmtMoney(row.machineFeeTotal) + '</span></div>';
+    }
     return '<div class="mt-16" style="border-top:1px solid var(--border-color);padding-top:12px;">' +
       '<h4 style="font-size:14px;margin-bottom:4px;">Resumo do Cálculo</h4>' +
       '<div class="small text-muted mb-8">Da comissão bruta até o total devido — use esta lista para justificar o valor final ao profissional.</div>' +
@@ -1244,6 +1263,59 @@
   // atendimento em Agenda → Concluir/Fechar Conta ("% do Profissional
   // (Parceria)") — o restante do valor já virou despesa do salão na hora da
   // conclusão (ver "Parceria - ..." em Lançamentos Financeiros).
+  // 16/12/2026 — desconto das taxas de maquininha, venda a venda: valor,
+  // forma, parcelas, maquininha, taxa, taxa em R$ e a parte do profissional.
+  function machineFeeSectionHtml(row) {
+    if (!row.machineFeeItems || !row.machineFeeItems.length) return "";
+    var clients = DB.all("clients"), services = DB.all("services");
+    var feeTot = 0;
+    var linesHtml = row.machineFeeItems.map(function (f) {
+      var c = clients.find(function (x) { return x.id === f.appt.clientId; });
+      var sv = services.find(function (x) { return x.id === f.appt.serviceId; });
+      var t = f.txn;
+      feeTot += f.fee;
+      var forma = t.paymentMethod + (t.paymentMethod === "Cartão de Crédito" ? " " + (Number(t.installments) || 1) + "x" : "");
+      return '<tr>' +
+        '<td>' + Utils.fmtDate(f.date) + '</td>' +
+        '<td>' + Utils.escapeHtml(c ? c.name : "-") + '<div class="small text-muted">' + Utils.escapeHtml(sv ? sv.name : "") + '</div></td>' +
+        '<td>' + Utils.escapeHtml(forma) + '<div class="small text-muted">' + Utils.escapeHtml(f.machine ? f.machine.name : "-") + (t.isDeposit ? " · sinal" : "") + '</div></td>' +
+        '<td class="text-right text-num">' + Utils.fmtMoney(t.amount) + '</td>' +
+        '<td class="text-right text-num">' + String(round2(f.rate)).replace(".", ",") + '%</td>' +
+        '<td class="text-right text-num">' + Utils.fmtMoney(f.fee) + '</td>' +
+        '<td class="text-right text-num font-bold text-danger">- ' + Utils.fmtMoney(f.amount) + '</td>' +
+        '</tr>';
+    }).join("");
+    var pct = row.machineFeeItems[0].percent;
+    return '<h4 style="font-size:14px;margin-top:18px;margin-bottom:8px;">Desconto de Taxas de Maquininha (' + pct + '% do profissional)</h4>' +
+      '<div class="small text-muted mb-8">Taxa cobrada pela maquininha em cada pagamento dos seus atendimentos: ' + pct + '% fica por conta do profissional e ' + round2(100 - pct) + '% por conta do salão. Maquininha pelo dia da venda (ou a informada no lançamento); taxas por bandeira usam a média cadastrada.</div>' +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th>Data</th><th>Cliente / Serviço</th><th>Forma / Maquininha</th><th class="text-right">Valor Pago</th><th class="text-right">Taxa</th><th class="text-right">Taxa (R$)</th><th class="text-right">Sua Parte</th></tr></thead>' +
+      '<tbody>' + linesHtml + '</tbody>' +
+      '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="5">Total (' + row.machineFeeItems.length + ' pagamento' + (row.machineFeeItems.length === 1 ? "" : "s") + ')</td>' +
+      '<td class="text-right text-num">' + Utils.fmtMoney(round2(feeTot)) + '</td>' +
+      '<td class="text-right text-num text-danger">- ' + Utils.fmtMoney(row.machineFeeTotal) + '</td></tr></tfoot></table></div>';
+  }
+
+  // 16/12/2026 — pagamentos (fechamentos) que quitaram itens deste período:
+  // dia do pagamento, período de referência, forma e valor.
+  function paymentsSectionHtml(employeeId) {
+    var pays = paymentsFor(employeeId);
+    var head = '<h4 style="font-size:14px;margin-top:18px;margin-bottom:8px;">Fechamentos já pagos</h4>';
+    if (!pays.length) return head + '<div class="small text-muted">Nenhum pagamento registrado para os itens deste período.</div>';
+    var L = Utils.commissionLedger();
+    var total = 0;
+    var linesHtml = pays.map(function (t) {
+      total += Number(t.amount) || 0;
+      var ref = t.relatedRangeStart && t.relatedRangeEnd ? Utils.fmtDate(t.relatedRangeStart) + " a " + Utils.fmtDate(t.relatedRangeEnd) : (t.relatedMonth || "-");
+      var nItems = (L.paymentItems[t.id] || []).length;
+      return '<tr><td>' + Utils.fmtDate(t.date) + '</td><td>' + Utils.escapeHtml(ref) + '</td><td>' + Utils.escapeHtml(t.paymentMethod || "-") + '</td>' +
+        '<td class="text-right text-num">' + nItems + '</td>' +
+        '<td class="text-right text-num font-bold text-success">' + Utils.fmtMoney(t.amount) + '</td></tr>';
+    }).join("");
+    return head + '<div class="table-wrap"><table class="data-table"><thead><tr><th>Pago em</th><th>Referência</th><th>Forma</th><th class="text-right">Itens</th><th class="text-right">Valor pago</th></tr></thead>' +
+      '<tbody>' + linesHtml + '</tbody>' +
+      '<tfoot><tr style="font-weight:800;border-top:1px solid var(--border-color);"><td colspan="4">Total pago</td><td class="text-right text-num">' + Utils.fmtMoney(round2(total)) + '</td></tr></tfoot></table></div>';
+  }
+
   function parceriaSectionHtml(row) {
     if (!row.parceriaCostItems || !row.parceriaCostItems.length) return "";
     var services = DB.all("services"), clients = DB.all("clients");

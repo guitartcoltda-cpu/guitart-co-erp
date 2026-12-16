@@ -67,7 +67,7 @@
 
     render();
     // Atualização ao vivo (ver LiveRefresh em layout.js).
-    if (window.LiveRefresh) window.LiveRefresh.register(render, { hot: ["cardMachines", "transactions"], cold: [] });
+    if (window.LiveRefresh) window.LiveRefresh.register(render, { hot: ["cardMachines", "transactions"], cold: ["settings"] });
   }
 
   function getMachines() {
@@ -148,9 +148,13 @@
   // foi de fato descontado do salão nela. Essa checagem vem antes de
   // qualquer outra (inclusive da simulação manual): é um fato sobre o que
   // realmente aconteceu naquela venda específica, não uma estimativa.
+  // 16/12/2026: sem maquininha gravada no lançamento, usa a do DIA DA SEMANA
+  // (Utils.machineForTxn — "Maquininha por dia da semana", abaixo). Pix só
+  // tem taxa quando a maquininha do dia é conhecida (ex.: PagBank 0,99%).
   function rateForTxn(t, rates) {
     if (t.feePaidBy === "cliente") return 0;
-    var machine = (!state.simMachineId && t.cardMachineId) ? DB.get("cardMachines", t.cardMachineId) : null;
+    var machine = !state.simMachineId ? (Utils.machineForTxn ? Utils.machineForTxn(t) : (t.cardMachineId ? DB.get("cardMachines", t.cardMachineId) : null)) : null;
+    if (t.paymentMethod === "Pix") return machine ? (Number(machine.feePixPercent) || 0) : 0;
     if (t.paymentMethod === "Cartão de Crédito") {
       return machine ? machineCreditRate(machine, t.installments) : creditRateForInstallments(t.installments);
     }
@@ -186,7 +190,13 @@
 
     var byMethod = {};
     PAY_METHODS.forEach(function (p) { byMethod[p.key] = { revenue: 0, fee: 0 }; });
+    var pixFee = 0, pixRevenue = 0;
     txns.forEach(function (t) {
+      if (t.paymentMethod === "Pix") {
+        var pr = rateForTxn(t, rates);
+        if (pr > 0) { pixRevenue += t.amount; pixFee += t.amount * pr / 100; }
+        return;
+      }
       var m = byMethod[t.paymentMethod];
       if (!m) return;
       m.revenue += t.amount;
@@ -200,7 +210,7 @@
     });
 
     var cardRevenue = PAY_METHODS.reduce(function (s, p) { return s + byMethod[p.key].revenue; }, 0);
-    var estimatedFee = PAY_METHODS.reduce(function (s, p) { return s + byMethod[p.key].fee; }, 0);
+    var estimatedFee = PAY_METHODS.reduce(function (s, p) { return s + byMethod[p.key].fee; }, 0) + pixFee;
     var feePct = cardRevenue > 0 ? (estimatedFee / cardRevenue) * 100 : 0;
 
     var maiorTaxa = 0;
@@ -212,7 +222,7 @@
 
     document.getElementById("mq-summary").innerHTML = [
       kpi("Receita via Cartão", Utils.fmtMoney(cardRevenue), txns.filter(function (t) { return byMethod[t.paymentMethod]; }).length + " venda(s) no período", "fa-credit-card", "#0eb8d9", "#dbf7fc"),
-      kpi("Taxa Estimada Paga", Utils.fmtMoney(estimatedFee), "Estimativa — ver nota acima", "fa-hand-holding-dollar", "#c23b3b", "#fbe6e6"),
+      kpi("Taxa Estimada Paga", Utils.fmtMoney(estimatedFee), pixFee > 0.005 ? "inclui " + Utils.fmtMoney(pixFee) + " de Pix na maquininha" : "Estimativa — ver nota acima", "fa-hand-holding-dollar", "#c23b3b", "#fbe6e6"),
       kpi("Taxa Média Efetiva", feePct.toFixed(2) + "%", "sobre a receita via cartão", "fa-percent", "#6d5efc", "#ece9ff"),
       kpi("Maior Taxa Cadastrada", maiorTaxa.toFixed(2) + "%", machines.length + " maquininha(s) cadastrada(s)", "fa-arrow-trend-up", "#4a3aa7", "#ece8f8")
     ].join("");
@@ -230,6 +240,40 @@
     });
 
     renderTable(machines);
+    renderSchedule(machines);
+  }
+
+  // MAQUININHA POR DIA DA SEMANA (16/12/2026): qual maquininha é usada em
+  // cada dia (ex.: InfinitePay ter–qui, PagBank sex–sáb). Vale para as vendas
+  // sem maquininha informada, a partir da data escolhida — usado nas taxas
+  // (aqui, no Caixa do Salão e no desconto de taxas da comissão).
+  function renderSchedule(machines) {
+    var el = document.getElementById("mq-schedule");
+    if (!el) return;
+    var sc = Utils.cardMachineSchedule() || { from: Utils.todayISO(), days: {} };
+    var names = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+    var active = machines.filter(function (m) { return m.active !== false; });
+    var opts = function (sel) {
+      return '<option value="">— nenhuma —</option>' + active.map(function (m) { return '<option value="' + m.id + '"' + (m.id === sel ? " selected" : "") + '>' + Utils.escapeHtml(m.name) + '</option>'; }).join("");
+    };
+    el.innerHTML = '<div class="card-header"><div><h3>Maquininha por Dia da Semana</h3><div class="card-header-sub">Usada nas vendas sem maquininha informada, a partir da data abaixo — vale para as taxas aqui, no Caixa do Salão e no desconto de taxas da comissão</div></div></div>' +
+      '<div class="card-body"><div class="mq-week-grid">' +
+      [2, 3, 4, 5, 6, 0, 1].map(function (wd) {
+        return '<div class="form-field"><label>' + names[wd] + '</label><select class="mq-week-sel" data-wd="' + wd + '">' + opts(sc.days[String(wd)]) + '</select></div>';
+      }).join("") +
+      '<div class="form-field"><label>Vale a partir de</label><input type="date" id="mq-week-from" value="' + (sc.from || "") + '"></div>' +
+      '</div><div style="margin-top:10px;"><button class="btn btn-primary btn-sm" id="mq-week-save"><i class="fa-solid fa-floppy-disk"></i> Salvar dias</button></div></div>';
+    el.querySelector("#mq-week-save").addEventListener("click", function () {
+      var from = el.querySelector("#mq-week-from").value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) { Toast.show("Informe a partir de quando vale", "danger"); return; }
+      var days = {};
+      Utils.qsa(".mq-week-sel", el).forEach(function (s) { if (s.value) days[s.getAttribute("data-wd")] = s.value; });
+      DB.mergeSettingsField("cardMachineSchedule", function () { return { from: from, days: days }; });
+      var desc = Object.keys(days).map(function (k) { var m = DB.get("cardMachines", days[k]); return names[k] + ": " + (m ? m.name : "?"); }).join(", ");
+      DB.log("Maquininhas", "Definiu a maquininha por dia da semana a partir de " + Utils.fmtDate(from) + " — " + (desc || "nenhuma"));
+      Toast.show("Dias salvos", "success");
+      render();
+    });
   }
 
   function renderTable(machines) {
@@ -248,6 +292,7 @@
       Utils.thSort("Operadora", "operator", mqSortState) +
       Utils.thSort("Crédito à Vista", "feeCreditPercent", mqSortState, { className: "text-right" }) +
       Utils.thSort("Débito", "feeDebitPercent", mqSortState, { className: "text-right" }) +
+      Utils.thSort("Pix", "feePixPercent", mqSortState, { className: "text-right" }) +
       Utils.thSort("Antecipação", "anticipationFeePercent", mqSortState, { className: "text-right" }) +
       Utils.thSort("Status", "active", mqSortState) +
       '<th></th></tr></thead><tbody>' +
@@ -257,6 +302,7 @@
           '<td class="small text-muted">' + Utils.escapeHtml(m.operator || "-") + '</td>' +
           '<td class="text-right text-num">' + fmtPct(m.feeCreditPercent) + '</td>' +
           '<td class="text-right text-num">' + fmtPct(m.feeDebitPercent) + '</td>' +
+          '<td class="text-right text-num">' + (m.feePixPercent ? fmtPct(m.feePixPercent) : '<span class="text-muted">-</span>') + '</td>' +
           '<td class="text-right text-num">' + (m.anticipationFeePercent ? fmtPct(m.anticipationFeePercent) : '<span class="text-muted">-</span>') + '</td>' +
           '<td>' + (m.active !== false ? '<span class="badge badge-success">Ativa</span>' : '<span class="badge badge-gray">Inativa</span>') + '</td>' +
           '<td><div class="flex gap-6">' +
@@ -343,6 +389,7 @@
       '<div class="form-field full"><label>Endereço</label><input type="text" id="mq-address" placeholder="Rua, número, bairro..." value="' + (m ? Utils.escapeHtml(m.address || "") : "") + '"></div>' +
       '<div class="form-field"><label>Taxa Débito à Vista (%)</label><input type="number" step="0.01" min="0" id="mq-fee-debit" value="' + (m ? m.feeDebitPercent : "") + '"></div>' +
       '<div class="form-field"><label>Taxa Crédito à Vista (%)</label><input type="number" step="0.01" min="0" id="mq-fee-credit" value="' + (m ? m.feeCreditPercent : "") + '"></div>' +
+      '<div class="form-field"><label>Taxa Pix na maquininha (%)</label><input type="number" step="0.01" min="0" id="mq-fee-pix" value="' + (m ? (m.feePixPercent || "") : "") + '"></div>' +
       '<div class="form-field"><label>Taxa de Antecipação (%)</label><input type="number" step="0.01" min="0" id="mq-fee-antecip" value="' + (m ? (m.anticipationFeePercent || "") : "") + '"></div>' +
       '<div class="form-field"><label>Outras Taxas/Impostos (%)</label><input type="number" step="0.01" min="0" id="mq-fee-other" value="' + (m ? (m.otherTaxesPercent || "") : "") + '"></div>' +
       '<div class="form-field full">' +
@@ -374,6 +421,7 @@
         address: box.querySelector("#mq-address").value.trim(),
         feeCreditPercent: parseFloat(box.querySelector("#mq-fee-credit").value) || 0,
         feeDebitPercent: parseFloat(box.querySelector("#mq-fee-debit").value) || 0,
+        feePixPercent: parseFloat(box.querySelector("#mq-fee-pix").value) || 0,
         anticipationFeePercent: parseFloat(box.querySelector("#mq-fee-antecip").value) || 0,
         otherTaxesPercent: parseFloat(box.querySelector("#mq-fee-other").value) || 0,
         installmentFeesCredit: installmentFeesCredit,

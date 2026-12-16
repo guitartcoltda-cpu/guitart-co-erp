@@ -24,6 +24,7 @@
     { page: "relatorio-vendas", href: "relatorio-vendas.html", icon: "fa-chart-column", label: "Relatório de Vendas" },
     { page: "conciliacao", href: "conciliacao.html", icon: "fa-building-columns", label: "Conciliação Bancária" },
     { page: "dre", href: "dre.html", icon: "fa-chart-line", label: "Fluxo de Caixa / DRE" },
+    { page: "caixa-salao", href: "caixa-salao.html", icon: "fa-cash-register", label: "Caixa do Salão" },
     { page: "folha-pagamento", href: "folha-pagamento.html", icon: "fa-money-bill-wave", label: "Folha de Pagamento", adminOnly: true },
     { section: "Operações" },
     { page: "estoque", href: "estoque.html", icon: "fa-boxes-stacked", label: "Estoque" },
