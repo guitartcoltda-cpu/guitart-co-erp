@@ -386,6 +386,29 @@ body.sidebar-collapsed .sidebar-foot { display: none; }
   .nf-item-top .nf-desc { order: 5; flex: 1 1 100%; }
   .nf-item-top .nf-check-badge { margin-left: auto; }
 }
+/* Importar Nota de Compra (17/12/2026) — conferência da NF-e */
+.nfc-modal.modal-box.modal-wide, .modal-box.modal-wide.nfc-modal { max-width: 1060px; }
+.form-grid.nfc-head { grid-template-columns: 2fr 1fr 1fr 1fr; }
+.nfc-grid { display: grid; grid-template-columns: 90px 100px 110px minmax(180px, 1fr) 120px 130px; gap: 8px; margin-top: 6px; align-items: start; }
+.nfc-grid .form-field, .nfc-new .form-field { margin: 0; }
+.nfc-grid label, .nfc-new label { font-size: 11px; }
+.nfc-grid select { width: 100%; }
+.nfc-new { display: grid; grid-template-columns: minmax(200px, 2fr) 1fr 1fr 90px; gap: 8px; margin-top: 8px; padding: 8px; border-radius: 8px; background: var(--gray-50, rgba(0,0,0,.03)); }
+.nfc-costmode { margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.nfc-bonus { font-size: 10.5px; font-weight: 700; color: #1f6f8b; background: #e3f3f8; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.nfc-bills { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.nfc-bill { display: grid; grid-template-columns: 40px 170px 140px 40px; gap: 8px; align-items: end; }
+.nfc-bill .form-field { margin: 0; }
+.nfc-bill label { font-size: 11px; }
+@media (max-width: 720px) {
+  .form-grid.nfc-head { grid-template-columns: 1fr 1fr; }
+  .nfc-head .form-field:first-child { grid-column: 1 / -1; }
+  .nfc-grid { grid-template-columns: 1fr 1fr; }
+  .nfc-grid .nfc-prod { grid-column: 1 / -1; }
+  .nfc-new { grid-template-columns: 1fr 1fr; }
+  .nfc-new .nfc-new-name { grid-column: 1 / -1; }
+  .nfc-bill { grid-template-columns: 34px 1fr 1fr 36px; }
+}
 /* Perfil Investidor (04/12/2026): selo "somente visualização" + olho dos valores */
 .inv-badge {
   display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 700;
