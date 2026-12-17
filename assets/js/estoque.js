@@ -51,6 +51,8 @@
     renderMoves();
     renderConsumo();
     // Atualização ao vivo (ver LiveRefresh em layout.js).
+    // Importar Nota de Compra (nfe-compra.js): redesenha na hora.
+    window.addEventListener("salao:nfe-imported", function () { renderProducts(); renderMoves(); });
     if (window.LiveRefresh) window.LiveRefresh.register(function () { renderProducts(); renderMoves(); renderConsumo(); }, { hot: ["products", "stockMovements", "productConsumptions"], cold: ["employees"] });
   }
 
@@ -579,7 +581,7 @@
   }
 
   function reasonLabel(reason) {
-    var map = { compra: '<span class="chip">Compra</span>', uso_interno: '<span class="chip">Uso Interno</span>', venda: '<span class="chip">Venda</span>', ajuste: '<span class="chip">Ajuste</span>', perda: '<span class="chip">Perda</span>' };
+    var map = { compra: '<span class="chip">Compra</span>', uso_interno: '<span class="chip">Uso Interno</span>', venda: '<span class="chip">Venda</span>', ajuste: '<span class="chip">Ajuste</span>', perda: '<span class="chip">Perda</span>', bonificacao: '<span class="chip">Bonificação</span>' };
     return map[reason] || reason;
   }
 

@@ -74,6 +74,7 @@
 
     render();
     // Atualização ao vivo (ver LiveRefresh em layout.js).
+    window.addEventListener("salao:nfe-imported", function () { render(); });
     if (window.LiveRefresh) window.LiveRefresh.register(render, { hot: ["transactions"], cold: ["categories", "costCenters"] });
   }
 
