@@ -1,0 +1,75 @@
+[      o A A CD nen                            "           AAA
+| RECEBEMOS OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO DE: LOWELL COSMÉTICOS DO BRASIL LTDA
+NF-e
+Am DE RECEBIMENTO                                IDENTIFICAÇÃO E ASSINATURA DO RECEBEDOR                                                 NÚMERO       1.579.605
+:                   :                                                               SÉRIE                       1
+|                                             du      HW
+SAS
+DOC
+LTDA                                                           AUXILIAR DA NOTA
+[OW e         Descricao135                                                   FISCAL e    E o
+|  |              :                                           S                      Entrada                        CHAVE DE ACESSO
+sc end bege E PEA  .36261207221340000191550010015TO6OS 1006286057.
+|                          FONCU19.5913/9700                                 Série/Nº 1 1.579.605        Consulta de autenticidade no portal nacional da NF-e
+|                               CNPJ: 07.221.340/0001-91                             Página       1                 www.nfe.fazenda.gov .br/portal ou no site da Sefaz Autorizada
+NATUREZA DA OPERAÇÃO                                                                                                                                            PROTOCOLO DE AUTORIZAÇÃO DE USO               DATA / HORA AUT
+135265519549435                          14/12/2026 06:31
+Venda Mercadoria Canal Representante                                                                                   :
+| INSCRIÇÃO ESTADUAL                                                                               INSCRIÇÃO ESTADUAL DO SUBST. TRIB        CNPJ/CPF
+| 374. 118.443.110                                                                                    07.221.340/0001-91
+DESTINATÁRIO/REMETENTE
+| NOME/RAZÃO SOCIAL                                                                            CNPJ/CPF                             DATA DA EMISSÃO  06:19
+DESTINATARIO EXEMPLO                                                                                  000.000.000-00                           14/12/2026             :                                |
+| Rua Exemplo 100                                           Centro                               00000-000                  16/12/2026
+LGUARUJÁ                                            11)90000-0000                        SP | ISENTO                     06:08
+FATURA            Valor Financeiro R$ 1.487,90
+|       :
+ripaias | Vetdnsna  Tipo Pato.  Tipo pgto. [vencimento | vetor —|
+|        Boleto        05/01/2027            495,97            Boleto         25/01/2027            495,97             Boleto         14/02/2027              Oo
+| CÁLCULO DO IMPOSTO
+BASE DE CÁLCULO ICMS          VALOR ICMS               BASE CÁLC. ICMS ST.      VALOR DO ICMS SUBST.       VLR.TOTAL TRIBUTOS        VLR TOTAL PRODUTOS
+|                  2.262,80                   556,97                        0,00                        0,00                         0,00                   2.262,80
+VALOR DO FRETE            VALOR SEGURO             VALOR DESCONTO              VALOR [IPI               BASE CÁLCULO [FI              TOTAL GERAL
+|                        0,00                        0,00                          0,00                           0,00                           0,00                    2.262,80
+TRANSPORTADOR
+| LOWELL COSMETICOS DO BRASIL LTDA                             FRETE POR CONTA         ESPÉCIE                QUANTIDADE |PESO LÍQUIDO | PESO BRUTO
+4                                                                 76
+j Emiter te                   Caixais)                           12)        4,00200            6.754
+Endereço                                             Municipio                            UF |Placado Veiculo | CNPJ                       Insc. Estadual
+RUA DO CUSBATAO                                              MTAPIRA                                       SP |BWWO0321              07.221.340/0001-91           374.118.443.110
+Codigo               Discriminação ST [CFOP[ Quant. [U.M. I'alor Unit. [Valor Total | BCTCNS |ANTCMS] VirICNS | ACTA] Vire!)
+04.200.00642 | SHAMPOO PRO LAVATÓRIO 2,5L          33051000 /000| 5102| — 1,00/UN     125,60      125,60       125,60 | 18,00     22,61    0,00] — 0,00
+ca           |
+06.400.00004 [COLORAÇÃO 5.0 CASTANHO CLARO “ — 33059000 /000| 5102] 400/UN      38,90      155,60      155,60 | 25,00     38,90] — 0,00) 0,00
+U              UNICA
+06.400.00065 | COLORAÇÃO 6.0 LOURO ESCURO UNICA |33059000 [000 | 5102] — 5,00) UN     38,90      194,50      194,50 | 25,00     48,63] 0,00) 0,00
+U
+08.400.00005 | COLORAÇÃO 7.0 LOURO UNICA É     33059000 000 | 5102| — 5,00 UN     38,90      194,50      194,50 | 25,00     48,63] 0,00) 0,00
+U
+)
+06 460.00007 | COLORAÇÃO 8.0 LOURO CLARO UNICA É |33059000 [000 | 5102] 2,00 UN      38,90        77,80        77,80 | 25,00      19,45/ 0,00) 0,00
+"
+06.400.00098 |COLORAÇÃO 8.0 LOURO MUITO CLARO 7 Iazossonoloco| 5102] —3,00/UN     38,90      116,70      116,70] 25,00     29,18    0,00) 0,00
+U             UNICA
+06.400.09008 |COLORAÇÃO10.0 LOURO CLARÍSSIMO / 33059000 /000| 5102] 2,00) UN     38,90      77,80       77,80| 25,00     19,45] — 0,00) 0,00
+U             UNICA
+06.400.00012 |COLORAÇÃO 8.1 LOURO CLARO CINZA é |33059000 [000 | 5910] — 2,00) UN     38,90       77,80       77,80] 25,00     1945] 0,00] 0,00
+U             UNICA
+1056.400.00083 E 5.7 CASTANHO CLARO    33059000 000 | 5102] — 3,00) UN     38,90      116,70      116,70 | 25,00     29,18l — 0,00) 0,00
+uU        | MARROM UNICA                                                                                          |
+06.400.00C025 |coLORAÇÃO 7.7 LOURO MARROM UNICA” |33059000 000 | 5916 | — 5,00) UN     38,90      194,50      194,50 | 25,00     48,63] 000 000
+Y
+93.450.00039 | COLORAÇÃO 9.29 LOURO MUITO CLARO / |33059000 [000 | 5910 | — 3,00] UN       38,90        116,70        116,70] 25,00       29,18 — 0,00) 0,00
+U                PÉROLA ÚNICA
+06.400.00940 | COLORAÇÃO12.89 LOURO ULTRA CLARO / 33059000 000 | 5910 | — 3,00] UN      38,90      116,70      116,79 | 25,00     29,18    0,00l 0,00
+"         JESSE UNICA
+06.401 00094 | DESCOLORANTE LOWELL BRANCO DUST [33059000 [000] 5102] 3,00] UN    142,90      428,70      428,70 | 25,00    107,18l 0,00) 0,00
+U              [FREE 400G ÚNICA
+06.401.00004 | DESCOLORANTE LOWELL BRANCO DUSY |33059000 [000 | 56910] 1,00 UN    142,90      142,90      142,90 | 25,00     35,73    0,00! 0,00
+U               FREE 400G UNICA
+06.405.00020 | TONALIZANTE 10.31 LOURO CLARÍSSIMO / [33059000 [000 | 5910 | — 1,00) UN     38,90       38,90       38,90 | 25,00      9,73    0,00) 0,00
+U               DOURADO ACINZE. UNICA
+06.405.00025 | TONALIZANTE 7.73 LOURO MARROM   A    33059000 000 | 5910 | — 1,00 UN        38,90          38,90          38,90 | 25,00        973 000 000
+U               DOURADO UNICA
+06.405.00033 | TONALIZANTE 0.34 MIX DOURADO  SA   33059000 [000 | 5910 | — 1,00/ UN     48,50       48,50       48,50 | 25,00     12131 000 000
+U              |ACOBREADO UNICA
