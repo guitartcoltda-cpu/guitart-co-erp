@@ -66,6 +66,15 @@ ok(m929.length === 1 && m929[0].how === "tom-parecido" && m929[0].product.name =
 ok(P.matchProducts(dj.items[8], PRODUCTS, { supplierName: dj.supplier.name, ocr: true }).length === 0, "tom 5.7 com MARROM no nome é coerente → produto novo (não confunde com 5.0)");
 ok(P.nuanceConflict("9.29", "LOURO MUITO CLARO PÉROLA") && !P.nuanceConflict("9.89", "LOURO MUITO CLARO PÉROLA") && !P.nuanceConflict("7.0", "LOURO"), "reflexo da cor confere o tom");
 
+// ---------- a mesma nota lida no Chrome do salão (teste ao vivo) — mais variações de OCR ----------
+const cpages = fs.readFileSync(path.join(__dirname, "nfe-lowell-chrome.fixture.txt"), "utf8").split(/=====PAGE\d\n/).filter(Boolean);
+const dc = P.merge(cpages.map(t => P.parseDanfeText(t))); // aqui a página 2 veio primeiro
+ok(dc.key === KEY && dc.financialValue === 1487.9, "Chrome: chave e valor financeiro (não pega o \"VALOR FINANCEIRO R$0,00\" dos brindes): " + dc.financialValue);
+ok(dc.items.length === 17 && dc.sumPurchased === 1487.9 && dc.sumBonus === 774.9 && dc.checks.length === 0, "Chrome: 17 itens e somas conferem: " + dc.items.length + " " + dc.checks.join(" | "));
+ok(dc.items[5].desc === "COLORAÇÃO 9.0 LOURO MUITO CLARO" && dc.items[5].unitPrice === 38.9 && dc.items[5].check, "Chrome: \"S$.0\" + unitário 38,99 corrigidos (tom 9.0 pela descrição, 38,90 pela conta)");
+ok(dc.items[15].unit === "UN" && dc.items[15].cfop === "5910" && /7\.73/.test(dc.items[15].desc), "Chrome: unidade \"JUN\" lida como UN e CFOP 6910 → 5910");
+ok(dc.supplier.name === "LOWELL COSMÉTICOS DO BRASIL LTDA", "Chrome: fornecedor sem lixo (\"AC LADO DE: —\"): " + dc.supplier.name);
+
 // ---------- XML ----------
 function det(n, code, desc, cfop, qty, vu, extra) {
   return `<det nItem="${n}"><prod><cProd>${code}</cProd><cEAN>SEM GTIN</cEAN><xProd>${desc}</xProd><NCM>33059000</NCM><CFOP>${cfop}</CFOP><uCom>UN</uCom><qCom>${qty.toFixed(4)}</qCom><vUnCom>${vu.toFixed(10)}</vUnCom><vProd>${(qty * vu).toFixed(2)}</vProd>${extra || ""}</prod><imposto><IPI><IPITrib><vIPI>${n === 1 ? "4.00" : "0.00"}</vIPI></IPITrib></IPI></imposto></det>`;
