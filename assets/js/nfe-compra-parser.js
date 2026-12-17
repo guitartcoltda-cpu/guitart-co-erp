@@ -170,6 +170,11 @@
     var t = String(s || "")
       .replace(/[“”"’'`´|[\]{}()<>_~^*=+]/g, " ")
       .replace(/([A-Za-zÀ-ú])(\d{1,2}\.\d{1,2}\b)/g, "$1 $2") // "COLORAÇÃO10.0" → "COLORAÇÃO 10.0"
+      .replace(/(^|\s)([0-9SOIlB$]{1,2})[.,](\d{1,2})(?=\s|$)/g, function (m0, a, b, c) { // tom com letra: "S$.0" → "5.0"
+        if (/^\d+$/.test(b)) return m0;
+        var d = b.replace(/[S$]+/g, "5").replace(/O/g, "0").replace(/[Il]/g, "1").replace(/B/g, "8");
+        return /^\d{1,2}$/.test(d) ? a + d + "." + c : m0;
+      })
       .replace(/\s+/g, " ").trim();
     var toks = t.split(" ");
     var alphaToks = toks.filter(function (x) { return /[A-Za-zÀ-ú]{3,}/.test(x); });
@@ -218,7 +223,9 @@
     var m = ITEM_RE.exec(line);
     if (!m) return null;
     var unitTok = m[3].toUpperCase();
-    if (!/^(UN|UND|UNID|PC|PCT|CX|FR|KG|G|L|ML|LT|KIT|PAR|DZ|TB|BIS|POT|FRS|CJ|RL|M)$/.test(unitTok)) return null;
+    var UNITS = /^(UN|UND|UNID|PC|PCT|CX|FR|KG|G|L|ML|LT|KIT|PAR|DZ|TB|BIS|POT|FRS|CJ|RL|M)$/;
+    if (!UNITS.test(unitTok) && unitTok.length >= 3 && UNITS.test(unitTok.slice(1))) unitTok = unitTok.slice(1); // "JUN" → "UN"
+    if (!UNITS.test(unitTok)) return null;
     var qty = parseBr(m[2]);
     var unitPrice = parseBr(m[4]);
     var total = parseBr(m[5]);
@@ -232,6 +239,15 @@
     if (!ok && unitPrice > 0 && Math.abs(Math.round(total / unitPrice) - total / unitPrice) < 0.005) {
       notes.push("Quantidade lida como " + String(qty).replace(".", ",") + " e corrigida pela conta (total ÷ unitário) para " + Math.round(total / unitPrice) + ".");
       qty = Math.round(total / unitPrice); ok = true; var qtyFixed = true;
+    }
+    // o total confirmado pela base do ICMS (o número seguinte repete o
+    // total) e a qtd inteira: o unitário mal lido (38,99 → 38,90) sai da conta
+    if (!ok && after.length && Math.abs(after[0] - total) <= 0.001 && qty === Math.round(qty)) {
+      var up2 = r2(total / qty);
+      if (Math.abs(r2(up2 * qty) - total) <= 0.001 && Math.abs(up2 - unitPrice) <= Math.max(1, unitPrice * 0.1)) {
+        notes.push("Valor unitário lido como " + unitPrice.toFixed(2).replace(".", ",") + " e corrigido pela conta (total ÷ qtd) para " + up2.toFixed(2).replace(".", ",") + ".");
+        unitPrice = up2; ok = true; qtyFixed = true;
+      }
     }
     if (!ok) notes.push("Qtd × valor unitário não bate com o total — confira.");
     var snap = snapCfop(m[1], declaredCfops);
@@ -295,8 +311,8 @@
 
     // emitente
     for (var i = 0; i < lines.length; i++) {
-      var em = /AO\s+LADO(?:\s+DE)?\s*:?\s+(.+)$/i.exec(lines[i]);
-      if (em) { out.supplier.name = em[1].replace(/[|[\]]/g, " ").replace(/\s{2,}.*$/, "").trim(); if (out.supplier.name.length > 3) break; }
+      var em = /A[OC0]\s+LADO(?:\s+DE)?\s*:?\s+(.+)$/i.exec(lines[i]);
+      if (em) { out.supplier.name = em[1].replace(/[|[\]]/g, " ").replace(/^[\s—–:\-]+/, "").replace(/\s{2,}.*$/, "").replace(/\s+NF-?E\s*$/i, "").trim(); if (out.supplier.name.length > 3) break; }
     }
     if (!out.supplier.cnpj) {
       var cm, cre = /(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2})/g;
@@ -343,9 +359,14 @@
       // datas que não são vencimento (ex.: emissão na mesma faixa) sem valor e antes da fatura: descarta se todas forem sem valor
       if (out.installments.length && out.installments.every(function (p) { return p.amount == null; })) out.installments = [];
     }
-    if (out.financialValue == null) {
-      var vf = /VALOR\s*FINANCEIRO\s*R?\$?\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/.exec(U.join("\n"));
-      if (vf) out.financialValue = parseBr(vf[1]);
+    if (out.financialValue != null) out.financialFromFatura = true;
+    else {
+      // fora do quadro FATURA (ignora o "VALOR FINANCEIRO R$0,00" dos brindes no quadro de totais por CFOP)
+      U.forEach(function (L) {
+        if (out.financialValue != null || /^\W*[1-7]\d{3}\s/.test(L)) return;
+        var vf = /VALOR\s*FINANCEIRO\s*R?\$?\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/.exec(L);
+        if (vf && parseBr(vf[1]) > 0) out.financialValue = parseBr(vf[1]);
+      });
     }
 
     // totais por operação ("5102 VENDA DE MERCADORIA R$ 1.487,90")
@@ -528,7 +549,7 @@
       if (!out.entryDate && b.entryDate) out.entryDate = b.entryDate;
       if (!out.supplier.name && b.supplier.name) out.supplier.name = b.supplier.name;
       if (!out.supplier.cnpj && b.supplier.cnpj) out.supplier.cnpj = b.supplier.cnpj;
-      if (out.financialValue == null && b.financialValue != null) out.financialValue = b.financialValue;
+      if (b.financialValue > 0 && (!(out.financialValue > 0) || (b.financialFromFatura && !out.financialFromFatura))) { out.financialValue = b.financialValue; out.financialFromFatura = b.financialFromFatura; }
       if (!out.installments.length && b.installments.length) out.installments = b.installments;
       if (!out.order && b.order) out.order = b.order;
       Object.keys(b.cfopTotals || {}).forEach(function (c) { if (out.cfopTotals[c] == null) out.cfopTotals[c] = b.cfopTotals[c]; });
