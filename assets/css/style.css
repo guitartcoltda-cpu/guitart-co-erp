@@ -397,7 +397,12 @@ body.sidebar-collapsed .sidebar-foot { display: none; }
 .nfc-costmode { margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .nfc-bonus { font-size: 10.5px; font-weight: 700; color: #1f6f8b; background: #e3f3f8; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
 .nfc-bills { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.nfc-bill { display: grid; grid-template-columns: 40px 170px 140px 40px; gap: 8px; align-items: end; }
+.nfc-bill { display: grid; grid-template-columns: 40px 170px 140px minmax(200px, 1fr) 40px; gap: 8px; align-items: start; }
+.nfc-bill .nf-seq { padding-top: 30px; }
+.nfc-bill [data-b-del] { margin-top: 22px; }
+.nfc-bill-att select { width: 100%; }
+.nfc-att-name { padding: 8px 0; font-size: 13px; }
+.nfc-att-pick { display: inline-block; margin-top: 2px; color: var(--color-primary, #1f3a5f); }
 .nfc-bill .form-field { margin: 0; }
 .nfc-bill label { font-size: 11px; }
 @media (max-width: 720px) {
@@ -408,6 +413,7 @@ body.sidebar-collapsed .sidebar-foot { display: none; }
   .nfc-new { grid-template-columns: 1fr 1fr; }
   .nfc-new .nfc-new-name { grid-column: 1 / -1; }
   .nfc-bill { grid-template-columns: 34px 1fr 1fr 36px; }
+  .nfc-bill .nfc-bill-att { grid-column: 2 / 4; grid-row: 2; }
 }
 /* Perfil Investidor (04/12/2026): selo "somente visualização" + olho dos valores */
 .inv-badge {
