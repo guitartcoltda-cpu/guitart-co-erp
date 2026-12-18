@@ -75,6 +75,40 @@ ok(dc.items[5].desc === "COLORAÇÃO 9.0 LOURO MUITO CLARO" && dc.items[5].unitP
 ok(dc.items[15].unit === "UN" && dc.items[15].cfop === "5910" && /7\.73/.test(dc.items[15].desc), "Chrome: unidade \"JUN\" lida como UN e CFOP 6910 → 5910");
 ok(dc.supplier.name === "LOWELL COSMÉTICOS DO BRASIL LTDA", "Chrome: fornecedor sem lixo (\"AC LADO DE: —\"): " + dc.supplier.name);
 
+// ---------- BOLETOS junto com a nota ----------
+function m10(n) { let s = 0, w = 2; for (let i = n.length - 1; i >= 0; i--) { let p = +n[i] * w; s += p > 9 ? Math.floor(p / 10) + p % 10 : p; w = w === 2 ? 1 : 2; } return (10 - s % 10) % 10; }
+function m11(n) { let s = 0, w = 2; for (let i = n.length - 1; i >= 0; i--) { s += +n[i] * w; w = w === 9 ? 2 : w + 1; } const d = 11 - s % 11; return d === 0 || d > 9 ? 1 : d; }
+function factorOf(iso) { return 1000 + Math.round((new Date(iso + "T12:00:00Z") - new Date("2025-02-22T12:00:00Z")) / 864e5); }
+function linha(due, cents, livre) {
+  const fv = String(factorOf(due)).padStart(4, "0") + String(cents).padStart(10, "0");
+  const dv = m11("2379" + fv + livre);
+  const f1 = "2379" + livre.slice(0, 5), f2 = livre.slice(5, 15), f3 = livre.slice(15, 25);
+  const d = f1 + m10(f1) + f2 + m10(f2) + f3 + m10(f3) + dv + fv;
+  return d.slice(0, 5) + "." + d.slice(5, 10) + " " + d.slice(10, 15) + "." + d.slice(15, 21) + " " + d.slice(21, 26) + "." + d.slice(26, 32) + " " + d[32] + " " + d.slice(33);
+}
+function boletoTxt(due, cents, livre, withLine) {
+  const br = due.split("-").reverse().join("/"), val = (cents / 100).toFixed(2).replace(".", ",");
+  return (withLine ? "Bradesco   237-2   " + linha(due, cents, livre) + "\n" : "Bradesco   237-2   2379x ilegível\n") +
+    "Local de Pagamento                                   Vencimento\nPagável preferencialmente na rede Bradesco           " + br + "\n" +
+    "Beneficiário   LOWELL COSMETICOS DO BRASIL LTDA       Agência/Código Beneficiário\n" +
+    "Data do Documento   Nº do Documento   Espécie Doc   Aceite   Nosso Número\n14/12/2026   1579605/1   DM   N\n" +
+    "Carteira   Espécie   Quantidade   Valor   (=) Valor do Documento\n09   R$            " + val + "\nPagador DESTINATARIO EXEMPLO\nFicha de Compensação   Autenticação Mecânica\n";
+}
+const LIVRE = "1234567890123456789012345";
+const bt1 = boletoTxt("2027-01-05", 49597, LIVRE, true);
+ok(P.isBoletoText(bt1) && !P.isBoletoText(p1) && !P.isBoletoText(p2), "reconhece boleto x DANFE");
+const pb1 = P.parseBoleto(bt1, "2026-12-14");
+ok(pb1.line && pb1.line.length === 47 && pb1.fromLine && pb1.dueDate === "2027-01-05" && pb1.amount === 495.97 && pb1.labelsAgree, "boleto: linha digitável conferida (DVs) → vencimento e valor: " + JSON.stringify(pb1));
+ok(P.dueFromFactor(1000, "2026-12-01") === "2025-02-22" && P.dueFromFactor(9999, "2024-12-01") === "2025-02-21", "fator de vencimento (recomeço em 22/02/2025)");
+const pb2 = P.parseBoleto(boletoTxt("2027-02-14", 49596, LIVRE, false), "2026-12-14");
+ok(!pb2.line && pb2.dueDate === "2027-02-14" && pb2.amount === 495.96, "boleto sem linha legível: lê pelos campos Vencimento / Valor do Documento: " + JSON.stringify(pb2));
+const pbBad = P.parseBoleto(bt1.replace(/(\d{5}\.\d{5}) /, (m0, a) => a.slice(0, 4) + ((+a[4] + 1) % 10) + a.slice(5) + " "), "2026-12-14");
+ok(!pbBad.line && pbBad.dueDate === "2027-01-05", "linha digitável com dígito errado é ignorada (cai nos campos)");
+const mb = P.matchBoletos([{ dueDate: "2027-01-05", amount: 495.97 }, { dueDate: "2027-01-25", amount: 495.97 }, { dueDate: "2027-02-14", amount: 495.96 }],
+  [{ dueDate: "2027-02-14", amount: 495.96 }, { dueDate: "2027-01-05", amount: 495.97 }, { dueDate: "2027-01-25", amount: 495.97 }]);
+ok(mb.join() === "1,2,0", "cada boleto vai para a parcela do mesmo vencimento: " + mb);
+ok(P.matchBoletos([{ dueDate: "2027-01-05", amount: 10 }], [{ dueDate: "2027-03-01", amount: 99 }]).join() === "-1", "boleto que não bate com nenhuma parcela não é ligado");
+
 // ---------- XML ----------
 function det(n, code, desc, cfop, qty, vu, extra) {
   return `<det nItem="${n}"><prod><cProd>${code}</cProd><cEAN>SEM GTIN</cEAN><xProd>${desc}</xProd><NCM>33059000</NCM><CFOP>${cfop}</CFOP><uCom>UN</uCom><qCom>${qty.toFixed(4)}</qCom><vUnCom>${vu.toFixed(10)}</vUnCom><vProd>${(qty * vu).toFixed(2)}</vProd>${extra || ""}</prod><imposto><IPI><IPITrib><vIPI>${n === 1 ? "4.00" : "0.00"}</vIPI></IPITrib></IPI></imposto></det>`;
@@ -207,8 +241,8 @@ ok(P.stockFactor({ unit: "KG" }, { packageUnit: "g", packageSize: 400 }) === 2.5
   ok(bills.length === 3 && bills.every(t => t.type === "despesa" && t.status === "pendente" && t.paymentMethod === "Boleto" && t.categoryId === "c-ins" && t.costCenterId === "cc-op" && t.nfeKey === KEY), "3 boletos pendentes em Contas a Pagar");
   ok(bills.map(t => t.date + "=" + t.amount).join() === "2027-01-05=495.97,2027-01-25=495.97,2027-02-14=495.96", "vencimentos e valores dos boletos");
   ok(bills[0].description === "NF 1.579.605 Lowell Cosméticos do Brasil Ltda — parcela 1/3" && bills[2].installmentNumber === 3 && bills[2].installmentCount === 3, "descrição do boleto: " + bills[0].description);
-  ok(bills.every(t => t.attachment && t.attachment.name === "WhatsApp Scan.pdf" && /^data:application\/pdf/.test(t.attachment.dataUrl)), "arquivo da nota anexado aos boletos");
-  ok(logs.some(l => /Importou a NF 1\.579\.605 de Lowell Cosméticos do Brasil Ltda: 17 item\(ns\) com entrada no estoque \(1 produto\(s\) novo\(s\): Tinta 5\.7 LOWELL\); 3 boleto\(s\) em Contas a Pagar, total R\$\s?1\.487,90/.test(l)), "registrado no log: " + logs.join(" | "));
+  ok(bills.every(t => t.attachment === null && t.boletoLine === null), "sem boleto junto: as parcelas ficam SEM anexo (a nota não é anexada)");
+  ok(logs.some(l => /Importou a NF 1\.579\.605 de Lowell Cosméticos do Brasil Ltda: 17 item\(ns\) com entrada no estoque \(1 produto\(s\) novo\(s\): Tinta 5\.7 LOWELL\); 3 parcela\(s\) em Contas a Pagar, total R\$\s?1\.487,90 \(sem boleto anexado\)/.test(l)), "registrado no log: " + logs.join(" | "));
   ok(toasts.some(t => /Nota 1\.579\.605 importada: 17 item\(ns\) no estoque e 3 boleto\(s\)/.test(t)), "aviso de sucesso");
 
   // a mesma nota de novo: bloqueada
@@ -230,6 +264,24 @@ ok(P.stockFactor({ unit: "KG" }, { packageUnit: "g", packageSize: 400 }) === 2.5
   $("nfc-save").click(); await wait(10);
   ok(toasts.some(t => /Parcela 1: informe o vencimento/.test(t)) && store.transactions.length === 3, "boleto sem vencimento não deixa gravar");
   w.Modal.close();
+
+  // importação COM boletos: XML de outra nota + 2 boletos (fora de ordem) + 1 boleto que não é desta nota
+  const x3 = P.parseXml(XML.replace(KEY, "35261207221340000191550010015796071006286050").replace("<nNF>1579605", "<nNF>1579607"), new JSDOM("").window.DOMParser);
+  x3.key = null; x3.number = "1579607";
+  const bf = (n) => new w.File(["%PDF-1.4 boleto " + n], n, { type: "application/pdf" });
+  const mkB = (name, due, cents) => ({ file: bf(name), page: 1, pageCount: 1, label: name, info: w.NfeCompra.parseBoleto(boletoTxt(due, cents, LIVRE, true), "2026-12-14") });
+  const boletosRes = [mkB("boleto-2.pdf", "2027-01-25", 15532), mkB("boleto-1.pdf", "2027-01-05", 15533), mkB("boleto-outro.pdf", "2027-03-10", 99900)];
+  w.NfeCompraUI.openReview({ parsed: x3, boletos: boletosRes, files: [] });
+  const bsel = () => [...box().querySelectorAll('[data-b-f="boleto"]')].map(s => s.value);
+  ok(bsel().join() === "1,0", "cada parcela já vem com o seu boleto (pelo vencimento): " + bsel());
+  ok(/boleto-1\.pdf/.test(txt()) && /Sem boleto \(anexar depois\)/.test(txt()), "mostra o boleto ligado e a opção sem boleto");
+  $("nfc-save").click(); await wait(10);
+  ok(toasts.some(t => /1 boleto\(s\) lido\(s\) não foram ligados a nenhuma parcela: boleto-outro\.pdf/.test(t)) && store.transactions.length === 3, "boleto que sobrou: avisa antes de gravar");
+  $("nfc-save").click(); await wait(40);
+  const nb = store.transactions.filter(t => t.nfeNumber === "1579607");
+  ok(nb.length === 2 && nb[0].attachment && nb[0].attachment.name === "boleto-1.pdf" && nb[1].attachment.name === "boleto-2.pdf" && /^data:application\/pdf/.test(nb[0].attachment.dataUrl), "cada parcela gravada com o SEU boleto anexado: " + nb.map(t => t.attachment && t.attachment.name));
+  ok(nb[0].boletoLine && nb[0].boletoLine.length === 47 && nb[0].date === "2027-01-05" && nb[0].amount === 155.33, "linha digitável guardada na parcela");
+  ok(logs.some(l => /NF 1\.579\.607.*2 parcela\(s\) em Contas a Pagar.*\(2 com boleto anexado\)/.test(l)), "log informa os boletos anexados");
 
   // Contas a Pagar também tem o botão
   const html2 = fs.readFileSync(path.join(root, "contas-pagar.html"), "utf8");
