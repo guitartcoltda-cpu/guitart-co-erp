@@ -564,6 +564,109 @@
     return finalize(out);
   }
 
+  // ---------------- BOLETO (18/12/2026) ----------------
+  // Pedido do João: o arquivo da NOTA não vai mais anexado nas contas a
+  // pagar. Se junto com a nota vierem os BOLETOS (PDF/foto), cada boleto é
+  // reconhecido, lido (vencimento e valor) e anexado à sua parcela; se não
+  // vier boleto, a parcela fica sem anexo (anexa-se depois em Contas a Pagar).
+  var BOLETO_MARKS = [/LINHA\s*DIGIT/, /FICHA\s*DE\s*COMPENSA/, /BENEFICIARIO|CEDENTE/, /NOSSO\s*N[UO]MERO/, /LOCAL\s*DE\s*PAGAMENTO/, /PAGAVEL/,
+    /VALOR\s*DO\s*DOCUMENTO/, /AGENCIA\s*\/?\s*CODIGO/, /RECIBO\s*DO\s*(PAGADOR|SACADO)/, /CARTEIRA/, /ESPECIE\s*DOC/, /AUTENTICA[CG]AO\s*MECANICA/];
+  function isBoletoText(text) {
+    var U = up(text);
+    if (/DANFE|DOCUMENTO\s*AUXILIAR\s*DA\s*NOTA/.test(U)) return false;
+    var hits = BOLETO_MARKS.filter(function (re) { return re.test(U); }).length;
+    return hits >= 3 || (hits >= 1 && !!boletoLineFromText(text));
+  }
+  function mod10(num) {
+    var sum = 0, w = 2;
+    for (var i = num.length - 1; i >= 0; i--) { var p = Number(num[i]) * w; sum += p > 9 ? Math.floor(p / 10) + (p % 10) : p; w = w === 2 ? 1 : 2; }
+    return (10 - (sum % 10)) % 10;
+  }
+  function mod11Barcode(code43) {
+    var sum = 0, w = 2;
+    for (var i = code43.length - 1; i >= 0; i--) { sum += Number(code43[i]) * w; w = w === 9 ? 2 : w + 1; }
+    var dv = 11 - (sum % 11);
+    return dv === 0 || dv === 10 || dv === 11 ? 1 : dv;
+  }
+  // Linha digitável de boleto bancário (47 dígitos) com os 3 dígitos dos
+  // campos e o dígito geral conferidos.
+  function boletoLineOk(d) {
+    if (!/^\d{47}$/.test(d)) return false;
+    if (mod10(d.slice(0, 9)) !== Number(d[9]) || mod10(d.slice(10, 20)) !== Number(d[20]) || mod10(d.slice(21, 31)) !== Number(d[31])) return false;
+    var bar = d.slice(0, 4) + d.slice(33, 47) + d.slice(4, 9) + d.slice(10, 20) + d.slice(21, 31);
+    return mod11Barcode(bar) === Number(d[32]);
+  }
+  function boletoLineFromText(text) {
+    var lines = String(text || "").split(/\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var joined = lines[i].replace(/(\d)[ .]+(?=\d)/g, "$1");
+      var m, re = /\d{47,}/g;
+      while ((m = re.exec(joined))) {
+        for (var k = 0; k + 47 <= m[0].length; k++) { var c = m[0].substr(k, 47); if (boletoLineOk(c)) return c; }
+      }
+    }
+    return null;
+  }
+  function isoAddDays(iso, n) { var d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function daysBetween(a, b) { return Math.round((new Date(a + "T12:00:00Z") - new Date(b + "T12:00:00Z")) / 864e5); }
+  // Fator de vencimento: dias desde 07/10/1997; ao chegar em 9999
+  // (21/02/2025) recomeçou em 1000 (22/02/2025). Fica a data mais perto da
+  // data de referência (emissão da nota).
+  function dueFromFactor(factor, refIso) {
+    factor = Number(factor);
+    if (!(factor > 0)) return null;
+    var a = isoAddDays("1997-10-07", factor), b = factor >= 1000 ? isoAddDays("2025-02-22", factor - 1000) : null;
+    if (!b) return a;
+    var ref = refIso || new Date().toISOString().slice(0, 10);
+    return Math.abs(daysBetween(a, ref)) <= Math.abs(daysBetween(b, ref)) ? a : b;
+  }
+  function parseBoleto(text, refIso) {
+    var out = { dueDate: null, amount: null, line: null, fromLine: false };
+    var line = boletoLineFromText(text);
+    if (line) {
+      out.line = line;
+      out.dueDate = dueFromFactor(line.slice(33, 37), refIso);
+      var v = Number(line.slice(37, 47)) / 100;
+      out.amount = v > 0 ? r2(v) : null;
+      out.fromLine = true;
+    }
+    var lines = String(text || "").split(/\n/), U = lines.map(up);
+    function after(re, getter) {
+      for (var i = 0; i < U.length; i++) {
+        var m = re.exec(U[i]);
+        if (!m) continue;
+        var v = getter(lines[i].slice(m.index + m[0].length)); if (v != null) return v;
+        for (var j = i + 1; j <= Math.min(i + 2, lines.length - 1); j++) { v = getter(lines[j]); if (v != null) return v; }
+      }
+      return null;
+    }
+    var dLab = after(/VENCIMENTO/, function (s) { var m = /(\d{2}\/\d{2}\/\d{4})/.exec(s); return m ? brDateToIso(m[1]) : null; });
+    var vLab = after(/VALOR\s*(DO\s*)?DOCUMENTO|VALOR\s*COBRADO/, function (s) { var t = moneyTokens(s).filter(function (x) { return x > 0; }); return t.length ? t[0] : null; });
+    if (!out.dueDate && dLab) out.dueDate = dLab;
+    if (out.amount == null && vLab != null) out.amount = vLab;
+    out.labelsAgree = !out.fromLine || ((!dLab || dLab === out.dueDate) && (vLab == null || Math.abs(vLab - out.amount) < 0.01));
+    return out;
+  }
+  // Liga cada boleto a uma parcela: 1º pelo vencimento, depois pelo valor,
+  // e por fim pela ordem (se sobrar exatamente o mesmo número dos dois lados).
+  // Devolve, para cada parcela, o índice do boleto (ou -1).
+  function matchBoletos(installments, boletos) {
+    var res = installments.map(function () { return -1; }), used = {};
+    function pass(test) {
+      installments.forEach(function (p, i) {
+        if (res[i] >= 0) return;
+        for (var k = 0; k < boletos.length; k++) { if (used[k]) continue; if (test(p, boletos[k])) { res[i] = k; used[k] = true; return; } }
+      });
+    }
+    pass(function (p, b) { return b.dueDate && p.dueDate === b.dueDate && (b.amount == null || p.amount == null || Math.abs(b.amount - p.amount) < 0.01); });
+    pass(function (p, b) { return b.dueDate && p.dueDate === b.dueDate; });
+    pass(function (p, b) { return b.amount != null && p.amount != null && Math.abs(b.amount - p.amount) < 0.01 && !b.dueDate; });
+    var freeP = res.map(function (r, i) { return r < 0 ? i : -1; }).filter(function (i) { return i >= 0; });
+    var freeB = boletos.map(function (b, k) { return used[k] ? -1 : k; }).filter(function (k) { return k >= 0; });
+    if (freeP.length && freeP.length === freeB.length && freeB.every(function (k) { return !boletos[k].dueDate; })) freeP.forEach(function (i, n) { res[i] = freeB[n]; });
+    return res;
+  }
+
   // ---------------- XML da NF-e ----------------
   function parseXml(xmlText, DOMParserImpl) {
     var P = DOMParserImpl || global.DOMParser;
@@ -790,6 +893,7 @@
     matchProducts: matchProducts, suggestNewProduct: suggestNewProduct, stockFactor: stockFactor,
     keyInfo: keyInfo, keyDigitOk: keyDigitOk, keyFromText: keyFromText, cnpjOk: cnpjOk, fmtCnpj: fmtCnpj, fmtNumero: fmtNumero,
     isBonusCfop: isBonusCfop, snapCfop: snapCfop, cleanDesc: cleanDesc, packageFromDesc: packageFromDesc, shadeOf: shadeOf,
-    normCode: normCode, normDesc: normDesc, nuanceConflict: nuanceConflict, parseBr: parseBr, moneyTokens: moneyTokens
+    normCode: normCode, normDesc: normDesc, nuanceConflict: nuanceConflict, parseBr: parseBr, moneyTokens: moneyTokens,
+    isBoletoText: isBoletoText, parseBoleto: parseBoleto, boletoLineOk: boletoLineOk, dueFromFactor: dueFromFactor, matchBoletos: matchBoletos
   };
 })(typeof window !== "undefined" ? window : globalThis);

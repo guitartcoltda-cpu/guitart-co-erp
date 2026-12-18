@@ -138,11 +138,13 @@
   function isXml(f) { return /xml/i.test(f.type) || /\.xml$/i.test(f.name || ""); }
   function isPdf(f) { return /pdf/i.test(f.type) || /\.pdf$/i.test(f.name || ""); }
 
-  // Lê todos os arquivos escolhidos e devolve { parsed, pages:[canvas], files }
+  // Lê todos os arquivos escolhidos e devolve { parsed, boletos, files }.
+  // Cada página é classificada: BOLETO (vai para a parcela correspondente
+  // em Contas a Pagar) ou NOTA (DANFE — é lida, mas não é anexada).
   function processFiles(files, onStatus) {
     var P = global.NfeCompra;
     var xmls = files.filter(isXml), others = files.filter(function (f) { return !isXml(f); });
-    var parts = [], pages = [];
+    var parts = [], boletos = [];
     var chain = Promise.resolve();
     var xmlResult = null;
     xmls.forEach(function (f) {
@@ -151,6 +153,16 @@
         if (!xmlResult) xmlResult = r;
       });
     });
+    function handlePage(f, pn, pageCount, canvas, text, textPdf) {
+      if (P.isBoletoText(text)) {
+        boletos.push({ file: f, page: pn, pageCount: pageCount, canvas: canvas, text: text, label: f.name + (pageCount > 1 ? " (pág. " + pn + ")" : "") });
+        return;
+      }
+      if (xmlResult) return; // DANFE junto com o XML: o XML já tem tudo
+      var part = P.parseDanfeText(text);
+      if (textPdf) part.textPdf = true;
+      parts.push(part);
+    }
     others.forEach(function (f) {
       chain = chain.then(function () {
         if (isPdf(f)) {
@@ -164,11 +176,9 @@
               seq = seq.then(function () { return pdf.getPage(pn); }).then(function (page) {
                 return pageTextLines(page).then(function (txt) {
                   return renderPage(page).then(function (canvas) {
-                    pages.push(canvas);
-                    if (xmlResult) return;
-                    if (txt.replace(/\s/g, "").length > 300 && /\d{2}\/\d{2}\/\d{4}/.test(txt)) { parts.push(P.parseDanfeText(txt)); parts[parts.length - 1].textPdf = true; return; }
+                    if (txt.replace(/\s/g, "").length > 300 && /\d{2}\/\d{2}\/\d{4}/.test(txt)) return handlePage(f, pn, pdf.numPages, canvas, txt, true);
                     onStatus("Lendo a página " + pn + " de " + f.name + "…");
-                    return ocr(canvas, onStatus).then(function (t) { parts.push(P.parseDanfeText(t)); });
+                    return ocr(canvas, onStatus).then(function (t) { handlePage(f, pn, pdf.numPages, canvas, t, false); });
                   });
                 });
               });
@@ -178,10 +188,8 @@
         }
         if (/^image\//i.test(f.type) || /\.(jpe?g|png|webp|heic)$/i.test(f.name || "")) {
           return imageToCanvas(f).then(function (canvas) {
-            pages.push(canvas);
-            if (xmlResult) return;
             onStatus("Lendo " + f.name + "…");
-            return ocr(canvas, onStatus).then(function (t) { parts.push(P.parseDanfeText(t)); });
+            return ocr(canvas, onStatus).then(function (t) { handlePage(f, 1, 1, canvas, t, false); });
           });
         }
         throw new Error("Formato não reconhecido: " + f.name + ". Use XML, PDF ou imagem.");
@@ -189,45 +197,42 @@
     });
     return chain.then(function () {
       var parsed = xmlResult || P.merge(parts);
-      if (!parsed) throw new Error("Não consegui ler a nota.");
+      if (!parsed) throw new Error(boletos.length ? "Só encontrei boleto(s). Escolha também a nota (XML, PDF ou foto da DANFE)." : "Não consegui ler a nota.");
       if (!xmlResult) {
         parsed.ocr = !parts.every(function (p) { return p.textPdf; });
         if (!parsed.items.length) throw new Error("Não encontrei os itens da nota. Se tiver o XML da NF-e (o fornecedor manda por e-mail), importe ele — a leitura é exata.");
       }
-      return { parsed: parsed, pages: pages, files: files };
+      boletos.forEach(function (b) { b.info = P.parseBoleto(b.text, parsed.issueDate); });
+      return { parsed: parsed, boletos: boletos, files: files };
     });
   }
 
-  // Anexo dos boletos: o arquivo original (quando é um só) ou um PDF com
-  // todas as páginas (quando foram vários arquivos).
-  function buildAttachment(res, label) {
-    var nonXml = res.files.filter(function (f) { return !isXml(f); });
-    if (nonXml.length === 1 && nonXml[0].size <= 4 * 1024 * 1024) {
-      return readAsDataUrl(nonXml[0]).then(function (d) { return { name: nonXml[0].name, type: nonXml[0].type || (isPdf(nonXml[0]) ? "application/pdf" : "image/jpeg"), size: nonXml[0].size, dataUrl: d }; });
+  // Anexo de UM boleto: o arquivo original quando ele é só esse boleto;
+  // quando o PDF tem vários boletos, só a página dele (vira um PDF de 1 página).
+  function boletoAttachment(b, label) {
+    var f = b.file;
+    if (b.pageCount === 1 && f.size <= 4 * 1024 * 1024) {
+      return readAsDataUrl(f).then(function (d) { return { name: f.name, type: f.type || (isPdf(f) ? "application/pdf" : "image/jpeg"), size: f.size, dataUrl: d }; });
     }
-    if (res.pages.length) {
-      return loadScript(LIBS.jspdf).then(function () {
-        var JsPDF = global.jspdf && global.jspdf.jsPDF;
-        if (!JsPDF) return null;
-        var doc = null;
-        res.pages.forEach(function (c) {
-          var w = Math.min(1400, c.width), h = Math.round(c.height * w / c.width);
-          var cc = document.createElement("canvas"); cc.width = w; cc.height = h; cc.getContext("2d").drawImage(c, 0, 0, w, h);
-          var img = cc.toDataURL("image/jpeg", 0.7);
-          var pw = 210, ph = Math.round(297 * 100) / 100;
-          var orient = h >= w ? "p" : "l";
-          if (!doc) doc = new JsPDF({ orientation: orient, unit: "mm", format: "a4" }); else doc.addPage("a4", orient);
-          pw = doc.internal.pageSize.getWidth(); ph = doc.internal.pageSize.getHeight();
-          var s = Math.min(pw / w, ph / h);
-          doc.addImage(img, "JPEG", (pw - w * s) / 2, (ph - h * s) / 2, w * s, h * s);
-        });
-        var dataUrl = doc.output("datauristring");
-        return { name: label + ".pdf", type: "application/pdf", size: Math.round(dataUrl.length * 0.75), dataUrl: dataUrl.replace(/^data:application\/pdf;filename=[^;]*;/, "data:application/pdf;") };
-      }).catch(function () { return null; });
-    }
-    var xml = res.files.filter(isXml)[0];
-    if (xml && xml.size <= 2 * 1024 * 1024) return readAsDataUrl(xml).then(function (d) { return { name: xml.name, type: "application/xml", size: xml.size, dataUrl: d }; });
-    return Promise.resolve(null);
+    if (!b.canvas) return Promise.resolve(null);
+    return loadScript(LIBS.jspdf).then(function () {
+      var JsPDF = global.jspdf && global.jspdf.jsPDF;
+      if (!JsPDF) return null;
+      var c = b.canvas, w = Math.min(1400, c.width), h = Math.round(c.height * w / c.width);
+      var cc = document.createElement("canvas"); cc.width = w; cc.height = h; cc.getContext("2d").drawImage(c, 0, 0, w, h);
+      var img = cc.toDataURL("image/jpeg", 0.75);
+      var doc = new JsPDF({ orientation: h >= w ? "p" : "l", unit: "mm", format: "a4" });
+      var pw = doc.internal.pageSize.getWidth(), ph = doc.internal.pageSize.getHeight(), sc = Math.min(pw / w, ph / h);
+      doc.addImage(img, "JPEG", (pw - w * sc) / 2, (ph - h * sc) / 2, w * sc, h * sc);
+      var dataUrl = doc.output("datauristring").replace(/^data:application\/pdf;filename=[^;]*;/, "data:application/pdf;");
+      return { name: (label || "Boleto") + ".pdf", type: "application/pdf", size: Math.round(dataUrl.length * 0.75), dataUrl: dataUrl };
+    }).catch(function () { return null; });
+  }
+  function fileAttachment(f) {
+    return new Promise(function (resolve) {
+      if (Utils.fileToAttachmentDataUrl) Utils.fileToAttachmentDataUrl(f, 4 * 1024 * 1024, function (r) { resolve(r && !r.error ? r : (r && r.error === "toolarge" ? { error: "toolarge" } : null)); });
+      else readAsDataUrl(f).then(function (d) { resolve({ name: f.name, type: f.type, size: f.size, dataUrl: d }); }, function () { resolve(null); });
+    });
   }
 
   // ---------------- nota já importada? ----------------
@@ -240,7 +245,7 @@
   // ---------------- tela 1: escolher arquivo ----------------
   function open() {
     var body =
-      '<p class="small text-muted" style="margin-bottom:14px;">Escolha o <strong>XML da NF-e</strong> (o fornecedor manda por e-mail — a leitura é exata) ou o <strong>PDF/foto da DANFE</strong>. Pode escolher mais de um arquivo da mesma nota (ex.: página 1 e página 2). Antes de gravar, você confere tudo.</p>' +
+      '<p class="small text-muted" style="margin-bottom:14px;">Escolha o <strong>XML da NF-e</strong> (o fornecedor manda por e-mail — a leitura é exata) ou o <strong>PDF/foto da DANFE</strong>. Pode escolher mais de um arquivo da mesma nota (ex.: página 1 e página 2) e, se tiver, <strong>os boletos</strong> junto — cada boleto é anexado à sua parcela em Contas a Pagar. Antes de gravar, você confere tudo.</p>' +
       '<div class="flex" style="gap:10px;flex-wrap:wrap;">' +
         '<label class="btn btn-primary" style="cursor:pointer;flex:1;justify-content:center;min-width:180px;"><i class="fa-solid fa-file-import"></i> Escolher arquivo(s) da nota' +
           '<input type="file" id="nfc-file" multiple accept=".xml,text/xml,application/xml,application/pdf,image/*" style="display:none;"></label>' +
@@ -343,8 +348,17 @@
     }
     var hasBonus = d.items.some(function (i) { return i.bonus; });
 
+    var boletos = res.boletos || [];
     var inst = (d.installments || []).map(function (p) { return { dueDate: p.dueDate || "", amount: p.amount }; });
+    // a nota não trouxe as parcelas, mas vieram boletos: uma parcela por boleto
+    if (!inst.length && boletos.length) {
+      boletos.slice().sort(function (a, b) { return String(a.info.dueDate || "9").localeCompare(String(b.info.dueDate || "9")); })
+        .forEach(function (b) { inst.push({ dueDate: b.info.dueDate || "", amount: b.info.amount != null ? b.info.amount : 0 }); });
+    }
     if (!inst.length && d.financialValue > 0) inst.push({ dueDate: "", amount: d.financialValue });
+    // cada parcela: boleto lido junto (índice em `boletos`) ou arquivo anexado à mão
+    var bmatch = P.matchBoletos(inst, boletos.map(function (b) { return b.info; }));
+    inst.forEach(function (p, i) { p.boleto = bmatch[i]; p.manual = null; });
 
     function defaultCategoryId() {
       var cnt = { uso_interno: 0, revenda: 0 };
@@ -396,7 +410,7 @@
         '</div>' +
         '<div id="nfc-bills"></div>' +
         '<button type="button" class="btn btn-sm btn-ghost" id="nfc-add-bill"><i class="fa-solid fa-plus"></i> Adicionar parcela</button>' +
-        '<div class="small text-muted" style="margin-top:4px;">Os boletos entram como <strong>pendentes</strong>, com o arquivo da nota anexado.</div>' +
+        '<div class="small text-muted" style="margin-top:4px;">As parcelas entram como <strong>pendentes</strong>. O arquivo da nota não é anexado; o boleto é anexado quando vier junto — sem boleto, a parcela fica sem anexo para anexar depois em Contas a Pagar.</div>' +
       '</div>';
 
     var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="nfc-save"' + (dup ? " disabled" : "") + '><i class="fa-solid fa-check"></i> Confirmar inclusão</button>';
@@ -506,9 +520,32 @@
         return '<div class="nfc-bill" data-b="' + i + '"><span class="nf-seq">' + (i + 1) + '/' + inst.length + '</span>' +
           '<div class="form-field"><label>Vencimento</label><input type="date" data-b-f="dueDate" value="' + esc(p.dueDate || "") + '"></div>' +
           '<div class="form-field"><label>Valor</label><input type="text" inputmode="decimal" data-b-f="amount" value="' + moneyIn(p.amount) + '"></div>' +
+          boletoCellHtml(p, i) +
           '<button type="button" class="btn btn-sm btn-ghost" data-b-del title="Remover parcela"><i class="fa-solid fa-trash"></i></button></div>';
       }).join("") + '</div>' +
       '<div class="small" style="margin:4px 0;">Total dos boletos: <strong>' + money(sum) + '</strong>' + (fin != null ? (Math.abs(sum - fin) <= 0.02 ? ' <i class="fa-solid fa-circle-check" style="color:var(--color-success,#1f7a3f);"></i> confere com o valor financeiro' : ' <span class="text-danger">— a nota diz ' + money(fin) + '</span>') : '') + '</div>';
+    }
+    function boletoDesc(b, k) {
+      var inf = b.info || {};
+      return "Boleto " + (k + 1) + (inf.dueDate ? " · venc. " + Utils.fmtDate(inf.dueDate) : "") + (inf.amount != null ? " · " + money(inf.amount) : "") + (inf.dueDate || inf.amount != null ? "" : " (" + b.label + ")");
+    }
+    function boletoCellHtml(p, i) {
+      var html = '<div class="form-field nfc-bill-att"><label>Boleto</label>';
+      if (p.manual) {
+        html += '<div class="nfc-att-name"><i class="fa-solid fa-paperclip"></i> ' + esc(p.manual.name) + ' <button type="button" class="btn btn-sm btn-ghost" data-b-unmanual title="Tirar este anexo">×</button></div>';
+      } else {
+        html += '<select data-b-f="boleto"><option value="-1">Sem boleto (anexar depois)</option>' +
+          boletos.map(function (b, k) { return '<option value="' + k + '"' + (p.boleto === k ? " selected" : "") + '>' + esc(boletoDesc(b, k)) + '</option>'; }).join("") + '</select>';
+        var b = p.boleto >= 0 ? boletos[p.boleto] : null;
+        if (b) {
+          var warn = [];
+          if (b.info.dueDate && p.dueDate && b.info.dueDate !== p.dueDate) warn.push("vencimento do boleto " + Utils.fmtDate(b.info.dueDate));
+          if (b.info.amount != null && p.amount != null && Math.abs(b.info.amount - p.amount) >= 0.01) warn.push("valor do boleto " + money(b.info.amount));
+          html += '<div class="small ' + (warn.length ? 'text-danger' : 'text-muted') + '">' + (warn.length ? '<i class="fa-solid fa-triangle-exclamation"></i> Confira: ' + esc(warn.join(" · ")) : '<i class="fa-solid fa-paperclip"></i> ' + esc(b.label)) + '</div>';
+        }
+        html += '<label class="small nfc-att-pick" style="cursor:pointer;font-weight:400;"><i class="fa-solid fa-paperclip"></i> anexar arquivo<input type="file" data-b-file accept="image/*,application/pdf" style="display:none;"></label>';
+      }
+      return html + '</div>';
     }
     var billsEl = box.querySelector("#nfc-bills");
     function renderBills() { billsEl.innerHTML = billsHtml(); renderSum(); }
@@ -534,12 +571,31 @@
       renderItems();
     });
     billsEl.addEventListener("change", function (e) {
-      var el = e.target, f = el.getAttribute("data-b-f"); if (!f) return;
-      var p = inst[Number(el.closest("[data-b]").getAttribute("data-b"))];
-      p[f] = f === "amount" ? r2(parseIn(el.value)) : el.value;
+      var el = e.target;
+      var p = el.closest("[data-b]") ? inst[Number(el.closest("[data-b]").getAttribute("data-b"))] : null;
+      if (!p) return;
+      if (el.hasAttribute("data-b-file")) {
+        var f = el.files && el.files[0]; el.value = "";
+        if (!f) return;
+        fileAttachment(f).then(function (att) {
+          if (!att) { Toast.show("Não foi possível carregar esse arquivo", "danger"); return; }
+          if (att.error === "toolarge") { Toast.show("Arquivo muito grande (máximo 4MB)", "danger"); return; }
+          p.manual = att; renderBills();
+        });
+        return;
+      }
+      var f2 = el.getAttribute("data-b-f"); if (!f2) return;
+      if (f2 === "boleto") {
+        var k = Number(el.value);
+        // o mesmo boleto não fica em duas parcelas
+        if (k >= 0) inst.forEach(function (q) { if (q !== p && q.boleto === k) q.boleto = -1; });
+        p.boleto = k;
+      } else p[f2] = f2 === "amount" ? r2(parseIn(el.value)) : el.value;
       renderBills();
     });
     billsEl.addEventListener("click", function (e) {
+      var um = e.target.closest("[data-b-unmanual]");
+      if (um) { inst[Number(um.closest("[data-b]").getAttribute("data-b"))].manual = null; renderBills(); return; }
       var b = e.target.closest("[data-b-del]"); if (!b) return;
       inst.splice(Number(b.closest("[data-b]").getAttribute("data-b")), 1);
       renderBills();
@@ -547,7 +603,7 @@
     box.querySelector("#nfc-add-bill").addEventListener("click", function () {
       var sum = r2(inst.reduce(function (s, p) { return s + (Number(p.amount) || 0); }, 0));
       var rest = d.financialValue != null ? r2(d.financialValue - sum) : 0;
-      inst.push({ dueDate: "", amount: rest > 0 ? rest : 0 });
+      inst.push({ dueDate: "", amount: rest > 0 ? rest : 0, boleto: -1, manual: null });
       renderBills();
     });
     var billsOn = box.querySelector("#nfc-bills-on");
@@ -568,13 +624,27 @@
       };
       var err = validate(rows, inst, head);
       if (err) { Toast.show(err, "danger", 6000); return; }
+      if (head.bills) {
+        var usedB = inst.map(function (p) { return p.manual ? -1 : p.boleto; });
+        var left = boletos.filter(function (b, k) { return usedB.indexOf(k) < 0; });
+        if (left.length && !btn.getAttribute("data-left-ok")) {
+          btn.setAttribute("data-left-ok", "1");
+          Toast.show(left.length + " boleto(s) lido(s) não foram ligados a nenhuma parcela: " + left.map(function (b) { return b.label; }).join(", ") + ". Escolha a parcela em \"Boleto\" ou clique em Confirmar de novo para seguir sem eles.", "warning", 9000);
+          return;
+        }
+      }
       btn.disabled = true;
       btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Gravando…';
       var labelNum = P.fmtNumero(head.number) || "s/n";
-      var attP = head.bills && inst.length ? buildAttachment(res, "NF " + labelNum + " " + (head.supplier.split(" ")[0] || "")) : Promise.resolve(null);
-      attP.catch(function () { return null; }).then(function (att) {
+      // anexo de cada parcela: o boleto dela (lido junto ou anexado à mão) — nunca a nota
+      var attP = Promise.all((head.bills ? inst : []).map(function (p, i) {
+        if (p.manual) return Promise.resolve(p.manual);
+        var b = p.boleto >= 0 ? boletos[p.boleto] : null;
+        return b ? boletoAttachment(b, "Boleto " + (i + 1) + "-" + inst.length + " NF " + labelNum).catch(function () { return null; }) : Promise.resolve(null);
+      }));
+      attP.catch(function () { return []; }).then(function (atts) {
         try {
-          var summary = save({ d: d, rows: rows, inst: inst, head: head, attachment: att, cnpj: cnpj, prodOf: prodOf, stockQty: stockQty, costPerStockUnit: costPerStockUnit, movementUnitCost: movementUnitCost, factorOf: factorOf });
+          var summary = save({ d: d, rows: rows, inst: inst, head: head, attachments: atts, boletos: boletos, cnpj: cnpj, prodOf: prodOf, stockQty: stockQty, costPerStockUnit: costPerStockUnit, movementUnitCost: movementUnitCost, factorOf: factorOf });
           Modal.close();
           Toast.show("Nota " + labelNum + " importada: " + summary.items + " item(ns) no estoque" + (summary.bills ? " e " + summary.bills + " boleto(s) em Contas a Pagar" : "") + ".", "success", 6000);
           try { global.dispatchEvent(new CustomEvent("salao:nfe-imported", { detail: summary })); } catch (e) {}
@@ -702,17 +772,19 @@
             description: "NF " + numFmt + " " + supShort + (o.inst.length > 1 ? " — parcela " + (i + 1) + "/" + o.inst.length : ""),
             amount: r2(p.amount), date: p.dueDate, categoryId: head.categoryId || null, costCenterId: head.costCenterId || null,
             paymentMethod: head.payMethod || "Boleto", status: "pendente", clientId: null, employeeId: null, reconciled: false,
-            attachment: o.attachment || null, supplier: supShort, nfeIssueDate: head.issueDate || null,
+            attachment: (o.attachments && o.attachments[i]) || null, supplier: supShort, nfeIssueDate: head.issueDate || null,
+            boletoLine: (!p.manual && p.boleto >= 0 && o.boletos && o.boletos[p.boleto] && o.boletos[p.boleto].info.line) || null,
             installmentNumber: i + 1, installmentCount: o.inst.length
           }, stamp)));
         });
       });
     }
     var billsTotal = r2(bills.reduce(function (s, t) { return s + t.amount; }, 0));
+    var withAtt = bills.filter(function (t) { return t.attachment; }).length;
     DB.log("Estoque", "Importou a NF " + numFmt + " de " + supShort + ": " + movements + " item(ns) com entrada no estoque" +
       (created.length ? " (" + created.length + " produto(s) novo(s): " + created.join(", ") + ")" : "") +
-      (bills.length ? "; " + bills.length + " boleto(s) em Contas a Pagar, total " + Utils.fmtMoney(billsTotal) : "") + ".");
-    return { items: movements, newProducts: created.length, bills: bills.length, billsTotal: billsTotal };
+      (bills.length ? "; " + bills.length + " parcela(s) em Contas a Pagar, total " + Utils.fmtMoney(billsTotal) + " (" + (withAtt ? withAtt + " com boleto anexado" : "sem boleto anexado") + ")" : "") + ".");
+    return { items: movements, newProducts: created.length, bills: bills.length, billsTotal: billsTotal, billsWithBoleto: withAtt };
   }
 
   function wire() {
