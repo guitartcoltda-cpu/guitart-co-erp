@@ -916,6 +916,31 @@
       return { mainCommission: pool, assistantCommission: 0, assistantId: null, pool: pool, salonShare: 0 };
     },
 
+    // Receitas repetidas (28/12/2026): mesmo atendimento, mesma descrição, mesmo
+    // valor e mesmo dia = clique repetido em "Concluir". Produto fica de fora
+    // (duas unidades iguais na mesma venda são legítimas). Devolve grupos
+    // { keep, extras, excess } — fica a mais completa/recente.
+    duplicateReceitas: function (txns) {
+      var by = {};
+      (txns || DB.all("transactions")).forEach(function (t) {
+        if (t.type !== "receita" || !t.appointmentId || t.productId || t.isTip) return;
+        // pagamento dividido: partes iguais em formas diferentes são legítimas
+        var k = [t.appointmentId, t.description, Number(t.amount) || 0, t.date, t.paymentMethod || ""].join("|");
+        (by[k] = by[k] || []).push(t);
+      });
+      var out = [];
+      Object.keys(by).forEach(function (k) {
+        var g = by[k];
+        if (g.length < 2 || !(Number(g[0].amount) > 0)) return;
+        g.sort(function (a, b) {
+          return ((b.reconciled ? 1 : 0) - (a.reconciled ? 1 : 0)) || ((b.cardMachineId ? 1 : 0) - (a.cardMachineId ? 1 : 0)) || String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+        });
+        var extras = g.slice(1).filter(function (t) { return !t.reconciled; });
+        if (extras.length) out.push({ keep: g[0], extras: extras, excess: Math.round(extras.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0) * 100) / 100 });
+      });
+      return out.sort(function (a, b) { return b.excess - a.excess; });
+    },
+
     // Renders an avatar circle: a photo (if photoUrl is set — a data: URL
     // stored inline since this app has no file backend) or a fallback with
     // the person's initials. Used anywhere a person's small round avatar

@@ -2170,7 +2170,29 @@
 
     all: function (table) {
       var db = load();
+      // Lançamento ANULADO (28/12/2026, ver voidTransaction): continua gravado
+      // no banco, mas nenhuma tela o enxerga nem soma. Só a aba "Anulados" de
+      // Lançamentos lê (voidedTransactions).
+      if (table === "transactions") return (db[table] || []).filter(function (t) { return !t.voided; });
       return db[table] ? db[table].slice() : [];
+    },
+
+    // Anular em vez de apagar: tira um lançamento errado/duplicado de todos os
+    // cálculos, guardando o registro, quem anulou, quando e por quê. Reversível
+    // (restoreTransaction). Lançamento já conciliado com o extrato não anula.
+    voidedTransactions: function () {
+      return (load().transactions || []).filter(function (t) { return t.voided; });
+    },
+    voidTransaction: function (id, reason) {
+      var t = this.get("transactions", id);
+      if (!t || t.voided || t.reconciled || t.bankLineId) return null;
+      var u = global.CurrentUser && global.CurrentUser.get ? global.CurrentUser.get() : null;
+      return this.update("transactions", id, { voided: true, voidedAt: nowISO(), voidedBy: u ? (u.firstName + " " + u.lastName) : "", voidReason: reason || "" });
+    },
+    restoreTransaction: function (id) {
+      var t = this.get("transactions", id);
+      if (!t || !t.voided) return null;
+      return this.update("transactions", id, { voided: false, voidedAt: null, voidedBy: null, voidReason: null });
     },
 
     get: function (table, id) {

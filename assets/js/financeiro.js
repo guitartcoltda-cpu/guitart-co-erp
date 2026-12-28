@@ -28,6 +28,9 @@
       });
     });
 
+    var voidTab = Utils.qs("#tab-anulados");
+    if (voidTab) voidTab.style.display = Utils.isMasterUser() ? "" : "none";
+
     Utils.qs("#f-start").addEventListener("change", function (e) { state.start = e.target.value; state.page = 1; render(); });
     Utils.qs("#f-end").addEventListener("change", function (e) { state.end = e.target.value; state.page = 1; render(); });
     Utils.qs("#f-cc").addEventListener("change", function (e) { state.cc = e.target.value; state.page = 1; render(); });
@@ -68,7 +71,8 @@
   }
 
   function getFiltered() {
-    var txns = DB.all("transactions");
+    var voidedView = state.type === "anulado"; // aba "Anulados" (só master)
+    var txns = voidedView ? DB.voidedTransactions() : DB.all("transactions");
     // Antes: DB.all("clients")/DB.all("employees") eram chamados (cada um
     // recopiando a tabela inteira) DENTRO do filter — ou seja, uma vez POR
     // TRANSAÇÃO sempre que havia termo de busca — e depois cada um fazia
@@ -85,7 +89,7 @@
       employeesById = {}; DB.all("employees").forEach(function (e) { employeesById[e.id] = e; });
     }
     return txns.filter(function (t) {
-      if (state.type && t.type !== state.type) return false;
+      if (state.type && !voidedView && t.type !== state.type) return false;
       if (state.start && t.date < state.start) return false;
       if (state.end && t.date > state.end) return false;
       if (state.cc && t.costCenterId !== state.cc) return false;
@@ -149,11 +153,12 @@
           var cat = categories.find(function (c) { return c.id === t.categoryId; });
           var cc = costCenters.find(function (c) { return c.id === t.costCenterId; });
           return '<tr>' +
-            '<td class="col-check">' + (t.status === "pendente" ? '<input type="checkbox" class="row-check" data-id="' + t.id + '">' : "") + '</td>' +
+            '<td class="col-check">' + (t.status === "pendente" && !t.voided ? '<input type="checkbox" class="row-check" data-id="' + t.id + '">' : "") + '</td>' +
             '<td class="text-num">' + Utils.fmtDate(t.date) + '</td>' +
             '<td>' + Utils.escapeHtml(t.description) +
               (t.saleId ? ' <span class="chip chip-sale" data-view-sale="' + t.saleId + '" style="cursor:pointer;" title="Ver todos os itens desta venda"><i class="fa-solid fa-receipt"></i> Venda</span>' : "") +
               (t.nfGroup ? ' <span class="chip chip-sale" data-view-nf="' + t.nfGroup + '" style="cursor:pointer;" title="Ver todos os itens desta nota"><i class="fa-solid fa-receipt"></i> Nota</span>' : "") +
+              (t.voided ? '<div class="small text-muted">Anulado' + (t.voidedAt ? ' em ' + Utils.fmtDate(String(t.voidedAt).slice(0, 10)) : '') + (t.voidedBy ? ' por ' + Utils.escapeHtml(t.voidedBy) : '') + (t.voidReason ? ' — ' + Utils.escapeHtml(t.voidReason) : '') + '</div>' : '') +
               (t.attachment || t.attachmentRef ? ' <a href="#" data-view-attachment="' + (t.attachment ? t.id : t.attachmentRef) + '" title="Ver comprovante anexado"><i class="fa-solid fa-paperclip"></i></a>' : "") +
               '</td>' +
             '<td>' + (cat ? '<span class="chip">' + Utils.escapeHtml(cat.name) + '</span>' : "-") + '</td>' +
@@ -162,15 +167,30 @@
             '<td>' + statusBadge(t.status) + '</td>' +
             '<td class="text-right text-num ' + (t.type === "receita" ? "text-success" : "text-danger") + '">' + (t.type === "receita" ? "+" : "-") + " " + Utils.fmtMoney(t.amount) + '</td>' +
             '<td>' + (t.reconciled ? '<span class="badge badge-success"><i class="fa-solid fa-check"></i> Sim</span>' : '<span class="badge badge-gray">Não</span>') + '</td>' +
-            '<td><div class="flex gap-6">' +
+            '<td><div class="flex gap-6">' + (t.voided ? '<button class="btn btn-sm btn-outline" data-restore="' + t.id + '" title="Voltar a contar este lançamento"><i class="fa-solid fa-rotate-left"></i> Restaurar</button>' :
               '<button class="btn btn-icon btn-ghost" data-edit="' + t.id + '" title="Editar"><i class="fa-solid fa-pen"></i></button>' +
-              '<button class="btn btn-icon btn-ghost" data-del="' + t.id + '" title="Excluir"><i class="fa-solid fa-trash"></i></button>' +
+              '<button class="btn btn-icon btn-ghost" data-del="' + t.id + '" title="Excluir"><i class="fa-solid fa-trash"></i></button>') +
             '</div></td>' +
             '</tr>';
         }).join("") + '</tbody>';
 
       Utils.wireSortHeaders(tbl, txnSortState, render);
       Utils.qsa("[data-edit]", tbl).forEach(function (b) { b.addEventListener("click", function () { openTxnModal(b.getAttribute("data-edit")); }); });
+      Utils.qsa("[data-restore]", tbl).forEach(function (b) {
+        b.addEventListener("click", function () {
+          var t = DB.get("transactions", b.getAttribute("data-restore"));
+          if (!t) return;
+          Modal.confirm({
+            title: "Restaurar lançamento", confirmLabel: "Restaurar",
+            message: "\"" + t.description + "\" (" + Utils.fmtMoney(t.amount) + ") volta a contar em receitas, despesas e relatórios de " + Utils.fmtDate(t.date) + ". Confirma?",
+            onConfirm: function () {
+              DB.restoreTransaction(t.id);
+              DB.log("Lançamento", "Restaurou o lançamento anulado \"" + t.description + "\" (" + Utils.fmtMoney(t.amount) + ", " + Utils.fmtDate(t.date) + ")", { refId: t.id });
+              Toast.show("Lançamento restaurado", "success"); render();
+            }
+          });
+        });
+      });
       wireBulkCheckboxes(tbl);
       Utils.qsa("[data-view-nf]", tbl).forEach(function (b) {
         b.addEventListener("click", function (e) { e.stopPropagation(); viewNfModal(b.getAttribute("data-view-nf")); });

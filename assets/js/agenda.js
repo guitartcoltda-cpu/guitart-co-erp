@@ -421,7 +421,18 @@
 
     updateRailVisibility();
 
+    // Atalhos vindos de "Atendimentos em Aberto": ?concluir=ID e ?abrir=ID
+    var deep = /[?&](concluir|abrir)=([^&#]+)/.exec(window.location.search || "");
+    var deepAppt = deep ? DB.get("appointments", decodeURIComponent(deep[2])) : null;
+    if (deepAppt) { selectedDate = deepAppt.date; miniCalMonth = selectedDate; }
+
     render();
+    if (deep) {
+      try { window.history.replaceState(null, "", window.location.pathname); } catch (e) {}
+      if (!deepAppt) Toast.show("Agendamento não encontrado (pode ter sido excluído)", "danger");
+      else if (deep[1] === "concluir") concludeAppointment(deepAppt.id);
+      else openApptModal(deepAppt.id);
+    }
     // Atualização ao vivo (ver LiveRefresh em layout.js): o que outras pessoas
     // lançam aparece aqui sem recarregar, mantendo filtros/dia/rolagem.
     if (window.LiveRefresh) window.LiveRefresh.register(render, { hot: ["appointments", "occurrences"], cold: ["clients", "employees", "services"] });
@@ -1286,9 +1297,49 @@
   // Conta", mencionando cada profissional envolvido). Antes o consolidado
   // só considerava o mesmo horário exato e era sempre forçado; agora
   // considera o dia inteiro e vira uma escolha, a pedido do usuário.
+  // Receitas do SERVIÇO já lançadas para este atendimento (fora sinal, gorjeta e
+  // produto). Acontece quando alguém concluiu e o atendimento voltou para
+  // "agendado": concluir de novo lançava a receita outra vez.
+  var _replaceReceitas = {}; // apptId → ids a anular quando a nova conclusão for gravada
+  function existingServiceReceitas(apptId) {
+    return DB.all("transactions").filter(function (t) { return t.type === "receita" && t.appointmentId === apptId && !t.isTip && !t.isDeposit && !t.productId; });
+  }
+  function openAlreadyBilledModal(appt, txns) {
+    var total = round2(txns.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0));
+    var client = DB.get("clients", appt.clientId);
+    var canRedo = !txns.some(function (t) { return t.reconciled || t.bankLineId; }) && !appt.packagePurchaseId;
+    var box = Modal.open({
+      title: "Este atendimento já tem receita lançada",
+      bodyHtml: '<p>O atendimento de <strong>' + Utils.escapeHtml(client ? client.name : "cliente") + '</strong> (' + Utils.fmtDate(appt.date) + ' ' + appt.time + ') já tem <strong>' + Utils.fmtMoney(total) + '</strong> de receita no sistema:</p>' +
+        '<ul class="small" style="margin:8px 0 0 18px;">' + txns.map(function (t) { return '<li>' + Utils.escapeHtml(t.description) + ' — ' + Utils.fmtMoney(t.amount) + ' (' + Utils.escapeHtml(t.paymentMethod || "-") + ', ' + Utils.fmtDate(t.date) + ')</li>'; }).join("") + '</ul>' +
+        '<p class="small text-muted" style="margin-top:10px;">Para a receita não ficar em dobro, escolha:</p>',
+      footHtml: (canRedo ? '<button class="btn btn-secondary" id="ab-redo">Refazer (anula a receita anterior)</button>' : '') + '<button class="btn btn-primary" id="ab-only">Só finalizar, sem lançar de novo</button>'
+    });
+    box.querySelector("#ab-only").addEventListener("click", function () {
+      guardApptTransition(appt.id, ["agendado"], function () {
+        DB.update("appointments", appt.id, { status: "concluido" });
+        DB.log("Agenda", "Finalizou o atendimento de " + appt.date + " " + appt.time + apptLogTag(appt) + " — a receita de " + Utils.fmtMoney(total) + " já estava lançada (nada novo no financeiro)", { refId: appt.id });
+        Modal.close(); Toast.show("Atendimento finalizado — a receita que já existia foi mantida", "success"); render();
+      }, function (fresh) {
+        Modal.close(); Toast.show("Este agendamento já foi alterado por outra pessoa (status atual: " + apptStatusLabel(fresh.status) + "). A tela foi atualizada.", "danger", 6500); render();
+      });
+    });
+    var redo = box.querySelector("#ab-redo");
+    if (redo) redo.addEventListener("click", function () {
+      _replaceReceitas[appt.id] = txns.map(function (t) { return t.id; });
+      openConcludeSingleModal(appt);
+    });
+  }
+
   function concludeAppointment(apptId) {
     var appt = DB.get("appointments", apptId);
     if (!appt) return;
+    if (appt.status !== "agendado") { Toast.show("Este atendimento já está como " + apptStatusLabel(appt.status), "info"); return; }
+    _replaceReceitas = {};
+    if (!Utils.isRenterAppt(appt) && !(appt.packagePurchaseId && appt.packageSessionIndex > 1)) {
+      var billed = existingServiceReceitas(appt.id);
+      if (billed.length) { openAlreadyBilledModal(appt, billed); return; }
+    }
     // Sessão de pacote (2ª em diante — a 1ª é a venda, com cobrança normal
     // e pelo fluxo de conclusão comum) vai sempre pelo fluxo simplificado
     // dedicado, independente de haver outros atendimentos do mesmo cliente
@@ -1305,7 +1356,7 @@
     // nunca entra na conta conjunta do salão.
     if (Utils.isRenterAppt(appt)) { openConcludeSingleModal(appt); return; }
     var group = DB.all("appointments").filter(function (x) {
-      return x.status === "agendado" && x.clientId === appt.clientId && x.date === appt.date && !x.packagePurchaseId && !Utils.isRenterAppt(x);
+      return x.status === "agendado" && x.clientId === appt.clientId && x.date === appt.date && !x.packagePurchaseId && !Utils.isRenterAppt(x) && (x.id === appt.id || !existingServiceReceitas(x.id).length);
     }).sort(function (a, b) { return a.time.localeCompare(b.time); });
     if (group.length > 1) openConcludeChoiceModal(appt, group);
     else openConcludeSingleModal(appt);
@@ -2405,6 +2456,8 @@
       // sobre o mesmo agendamento, ex.: um cancelamento).
       guardApptTransition(appt.id, ["agendado"], function () {
       DB.batch(function () {
+        (_replaceReceitas[appt.id] || []).forEach(function (tid) { DB.voidTransaction(tid, "Conclusão refeita na Agenda: substituída pela nova receita"); });
+        delete _replaceReceitas[appt.id];
         // CRÍTICO: numa venda de pacote (1ª sessão) OU num consumo de
         // pacote via Forma de Pagamento, appt.price precisa ser o valor
         // DILUÍDO (é a base da comissão desta sessão) — nunca o valor

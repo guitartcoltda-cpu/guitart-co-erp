@@ -9,6 +9,7 @@
     { section: "Visão Geral" },
     { page: "dashboard", href: "index.html", icon: "fa-gauge-high", label: "Dashboard" },
     { page: "agenda", href: "agenda.html", icon: "fa-calendar-days", label: "Agenda" },
+    { page: "atendimentos-abertos", href: "atendimentos-abertos.html", icon: "fa-hourglass-half", label: "Atendimentos em Aberto" },
     { page: "alertas", href: "alertas.html", icon: "fa-bell", label: "Central de Alertas" },
     { page: "notificacoes", href: "notificacoes.html", icon: "fa-comment-sms", label: "Notificações WhatsApp" },
     { page: "ponto", href: "ponto.html", icon: "fa-fingerprint", label: "Bater Ponto" },
@@ -82,7 +83,7 @@
         var active = item.page === activePage ? " active" : "";
         navHtml += '<li><a href="' + item.href + '" class="' + active.trim() + '" title="' + item.label + '">' +
           '<span class="nav-icon"><i class="fa-solid ' + item.icon + '"></i></span>' +
-          '<span>' + item.label + '</span></a></li>';
+          '<span>' + item.label + '</span>' + (item.page === "atendimentos-abertos" ? '<span class="nav-count" id="nav-open-appts" hidden></span>' : "") + '</a></li>';
       }
     });
     navHtml += '</ul>';
@@ -854,6 +855,22 @@
       startLiveSync();
       try { LayoutFilters.init(); initTabsScroll(); } catch (e) { if (global.console) console.error(e); }
     });
+  });
+
+  // Contador no menu: atendimentos de dias anteriores ainda "agendado"
+  // (sala alugada fora). Atualiza ao abrir a tela e a cada minuto.
+  function updateOpenApptsBadge() {
+    var el = document.getElementById("nav-open-appts");
+    if (!el || !global.DB || !global.Utils) return;
+    var today = Utils.todayISO();
+    var n = DB.all("appointments").filter(function (a) { return a.status === "agendado" && a.date && a.date < today && !(Utils.isRenterAppt && Utils.isRenterAppt(a)); }).length;
+    el.textContent = n > 99 ? "99+" : String(n);
+    el.hidden = !n;
+    el.title = n + " atendimento(s) de dias anteriores sem finalização";
+  }
+  document.addEventListener("DOMContentLoaded", function () {
+    if (!global.DB || !DB.ready || !DB.ready.then) return;
+    DB.ready.then(function () { setTimeout(updateOpenApptsBadge, 300); setInterval(function () { if (!document.hidden) updateOpenApptsBadge(); }, 60000); });
   });
 
   global.AppLayout = { render: render, NAV: NAV };

@@ -55,7 +55,7 @@
       if (a.status !== "concluido" || !a.clientId || !a.date) return;
       appts.push({ clientId: a.clientId, date: a.date });
       (visitDays[a.clientId] || (visitDays[a.clientId] = {}))[a.date] = true;
-      if (a._importBatch && !apptWithTx[a.id] && !(Utils.isParceriaAppt && Utils.isParceriaAppt(a))) {
+      if (a._importBatch && !apptWithTx[a.id] && !(Utils.isRenterAppt && Utils.isRenterAppt(a)) && !(Utils.isParceriaAppt && Utils.isParceriaAppt(a))) {
         var price = Number(a.price) || 0;
         if (price > 0) events.push({ clientId: a.clientId, date: a.date, amount: price, kind: "historico", appt: a, appointmentId: a.id });
       }
