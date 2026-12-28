@@ -63,7 +63,7 @@
     // existiu de verdade — mesma família do bug de comissionamento
     // corrigido nesta rodada (ver comissoes.js). Excluídos tanto do
     // numerador (soma) quanto do divisor (contagem de atendimentos).
-    var concludedInRange = appointments.filter(function (a) { return inRange(a, range) && a.status === "concluido" && !Utils.isParceriaAppt(a); });
+    var concludedInRange = appointments.filter(function (a) { return inRange(a, range) && a.status === "concluido" && !Utils.isParceriaAppt(a) && !Utils.isRenterAppt(a); });
     var serviceRevenueInRange = concludedInRange.reduce(function (s, a) { return s + (a.price || 0); }, 0);
     var ticketMedio = concludedInRange.length ? serviceRevenueInRange / concludedInRange.length : 0;
 
@@ -114,7 +114,7 @@
     // deslocados em 1 mês). Fim de mês é ajustado (31/03 → 28/02).
     try { renderMonthCompare(range, function metricsFor(r) {
       var concl = appointments.filter(function (a) { return inRange(a, r) && a.status === "concluido"; });
-      var paying = concl.filter(function (a) { return !Utils.isParceriaAppt(a); });
+      var paying = concl.filter(function (a) { return !Utils.isParceriaAppt(a) && !Utils.isRenterAppt(a); });
       var svc = paying.reduce(function (s0, a) { return s0 + (a.price || 0); }, 0);
       var rev = sum(byType(r, "receita")), exp = sum(byType(r, "despesa"));
       var cli = window.DashClientes ? DashClientes.compute(r).cur : null;

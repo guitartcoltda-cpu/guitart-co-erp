@@ -402,6 +402,10 @@
       '<div class="form-field"><label>Paga das taxas de maquininha (%)</label><input type="number" step="1" min="0" max="100" id="em-feeshare" value="' + (e && e.machineFeeShare ? e.machineFeeShare.percent : "") + '" placeholder="0 = salão paga tudo"></div>' +
       '<div class="form-field"><label>Paga dos insumos/produtos (%)</label><input type="number" step="1" min="0" max="100" id="em-consumo-share" value="' + (e && e.consumoSharePercent ? e.consumoSharePercent : "") + '" placeholder="padrão 50"></div>' +
       '<div class="form-field"><label>Desconto de taxas a partir de</label><input type="date" id="em-feeshare-from" value="' + (e && e.machineFeeShare && e.machineFeeShare.from ? e.machineFeeShare.from : Utils.todayISO()) + '"></div>' +
+      // 28/12/2026: profissional que ALUGA a sala (ver Utils.isRenter)
+      '<div class="form-field"><label>Aluga sala do salão?</label><select id="em-renter"><option value="0"' + (e && e.renter ? "" : " selected") + '>Não</option><option value="1"' + (e && e.renter ? " selected" : "") + '>Sim, paga aluguel mensal</option></select>' +
+        '<div class="hint">Em "Sim", os atendimentos dele ficam só na agenda: não entram na receita do salão nem geram comissão.</div></div>' +
+      '<div class="form-field"><label>Aluguel mensal da sala (R$)</label><input type="text" id="em-renter-rent"></div>' +
       '</div>' +
       '<div class="small text-muted mt-8">O CPF é usado, entre outras coisas, para restringir automaticamente o Extrato do Profissional — a pessoa que fizer login com esse CPF só enxerga a própria comissão lá.</div>' +
       '<div class="divider"></div>' +
@@ -425,6 +429,7 @@
     var box = Modal.open({ title: e ? "Editar Funcionário" : "Novo Funcionário", wide: true, bodyHtml: body, footHtml: foot });
     Utils.wirePhoneMask(box.querySelector("#em-phone"));
     Utils.wireMoneyMask(box.querySelector("#em-salary"), e ? e.baseSalary : 0);
+    Utils.wireMoneyMask(box.querySelector("#em-renter-rent"), e && e.renterMonthlyRent ? e.renterMonthlyRent : 0);
     wireScheduleBlock(box);
     box.querySelector("#em-acc-pass").addEventListener("input", function (ev) {
       ev.target.value = Utils.onlyDigits(ev.target.value).slice(0, 20);
@@ -543,6 +548,8 @@
         hireDate: box.querySelector("#em-hire").value, birthday: box.querySelector("#em-birthday").value || null,
         baseSalary: Utils.moneyMaskToFloat(box.querySelector("#em-salary")),
         commissionRate: parseFloat(box.querySelector("#em-comm").value) || 0,
+        renter: box.querySelector("#em-renter").value === "1",
+        renterMonthlyRent: box.querySelector("#em-renter").value === "1" ? (Utils.moneyMaskToFloat(box.querySelector("#em-renter-rent")) || null) : null,
         consumoSharePercent: (function () { var v = parseFloat(box.querySelector("#em-consumo-share").value); return v > 0 && v <= 100 ? v : null; })(),
         machineFeeShare: (function () {
           var pct = Math.max(0, Math.min(100, parseFloat(box.querySelector("#em-feeshare").value) || 0));

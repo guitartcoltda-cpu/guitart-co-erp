@@ -563,6 +563,19 @@
       return !!(t && t.type === "despesa" && t.employeeId && t.categoryId && t.categoryId === (catId || Utils.commissionCategoryId()));
     },
     // Todos os itens de comissão (de todos os profissionais, de todas as datas).
+    // ------------------------------------------------------------------
+    // SALA ALUGADA (28/12/2026, pedido do João — caso da Catarina): o
+    // profissional locatário (employee.renter) paga um aluguel mensal pela
+    // sala e fica com 100% dos próprios atendimentos. Ele usa a agenda, mas
+    // os atendimentos NÃO são receita do salão e NÃO geram comissão. A única
+    // receita do salão com ele é o aluguel (transactions.renterEmployeeId).
+    // ------------------------------------------------------------------
+    isRenter: function (emp) {
+      if (typeof emp === "string") emp = global.DB && DB.get ? DB.get("employees", emp) : null;
+      return !!(emp && emp.renter);
+    },
+    isRenterAppt: function (a) { return !!(a && a.employeeId && Utils.isRenter(a.employeeId)); },
+
     commissionItems: function () {
       var round2 = function (n) { return Math.round(n * 100) / 100; };
       var items = [];
@@ -577,17 +590,20 @@
       DB.all("appointments").forEach(function (a) {
         if (a.status !== "concluido" || !a.date) return;
         var split = Utils.apptCommissionSplit(a, emps[a.employeeId]);
+        // sala alugada: nada a pagar ao locatário (só ao assistente do salão, se houver)
+        if (Utils.isRenter(emps[a.employeeId])) { if (a.assistantId) push("as:" + a.id, "as", a.assistantId, a.date, split.assistantCommission, a); return; }
         if (Utils.isParceriaAppt(a)) { push("par:" + a.id, "par", a.employeeId, a.date, -split.mainCommission, a); return; }
         push("am:" + a.id, "am", a.employeeId, a.date, split.mainCommission, a);
         if (a.assistantId) push("as:" + a.id, "as", a.assistantId, a.date, split.assistantCommission, a);
       });
       DB.all("transactions").forEach(function (t) {
-        if (t.isTip && t.employeeId && t.date >= Utils.TIP_COMMISSION_START) push("tip:" + t.id, "tip", t.employeeId, t.date, t.amount, t);
+        if (t.isTip && t.employeeId && !Utils.isRenter(emps[t.employeeId]) && t.date >= Utils.TIP_COMMISSION_START) push("tip:" + t.id, "tip", t.employeeId, t.date, t.amount, t);
       });
       DB.all("commissionBonuses").forEach(function (b) {
         push("bon:" + b.id, "bon", b.employeeId, b.date || (b.month ? b.month + "-01" : null), b.amount, b);
       });
       DB.all("productConsumptions").forEach(function (c) {
+        if (Utils.isRenter(emps[c.employeeId])) return;
         push("con:" + c.id, "con", c.employeeId, c.date, -(Number(c.employeeShare) || 0), c);
       });
       // 16/12/2026: parte do profissional nas taxas de maquininha (desconto).
@@ -667,6 +683,7 @@
         var a = appts[t.appointmentId];
         if (!a || Utils.isParceriaAppt(a)) return;
         var emp = emps[a.employeeId];
+        if (Utils.isRenter(emp)) return;
         var pct = Utils.machineFeeSharePercent(emp, a.date);
         if (!pct) return;
         var f = Utils.machineFeeOf(t);
@@ -886,6 +903,7 @@
       var mainRate = (appt && appt.commissionPercent != null && appt.commissionPercent !== "")
         ? Number(appt.commissionPercent)
         : Number(employee && employee.commissionRate) || 0;
+      if (employee && employee.renter) mainRate = 0; // sala alugada: o valor é todo dele, não passa pelo salão
       var pool = round2(price * (mainRate / 100));
       if (appt && appt.assistantId && appt.assistantCommissionPercent != null) {
         var assistantAmount = round2(price * (Number(appt.assistantCommissionPercent) / 100));

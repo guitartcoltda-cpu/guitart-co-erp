@@ -260,6 +260,7 @@
   function depositForConclusion(appt) {
     var out = { amount: 0, txn: null, missing: false, method: "", date: "" };
     if (!appt || !appt.depositPaid || appt.depositApplied) return out;
+    if (Utils.isRenterAppt(appt)) return out; // sala alugada: sinal foi pago direto ao locatário
     var t = depositTxnOf(appt);
     if (!t || t.type !== "receita") { out.missing = true; return out; }
     out.txn = t; out.amount = round2(Number(t.amount) || 0); out.method = t.paymentMethod || ""; out.date = t.date || "";
@@ -687,27 +688,70 @@
   // segue direto, otimista — mesmo padrão tolerante do resto do sistema
   // (ver comentário de DB.fetchFresh em db.js).
   function guardApptTransition(id, expectedStatuses, onOk, onConflict) {
-    if (!DB.hasRemote()) { onOk(); return; }
+    var release = lockTransition([id], expectedStatuses);
+    if (!release) return;
+    if (!DB.hasRemote()) { runLocked(release, onOk); return; }
     DB.fetchFresh("appointments", id).then(function (fresh) {
-      if (!fresh) { onOk(); return; }
-      if (expectedStatuses.indexOf(fresh.status) === -1) { onConflict(fresh); return; }
-      onOk();
+      if (!fresh) { runLocked(release, onOk); return; }
+      if (expectedStatuses.indexOf(fresh.status) === -1) { release(true); onConflict(fresh); return; }
+      runLocked(release, onOk);
+    }).catch(function (e) { release(true); throw e; });
+  }
+
+  // TRAVA CONTRA CLIQUE REPETIDO (28/12/2026): a conferência no servidor leva
+  // uma fração de segundo e, nesse meio tempo, cada novo clique em "Confirmar
+  // Conclusão"/"Fechar Conta" passava pela mesma conferência (o atendimento
+  // ainda estava "agendado") e gravava a RECEITA DE NOVO — caso real de 19/12:
+  // 11 receitas de R$ 210,00 no mesmo meio segundo. Agora o primeiro clique
+  // reserva o atendimento e trava o botão; os seguintes são ignorados. Depois
+  // de MUDAR o status, a reserva dura mais alguns segundos para pedidos que
+  // ainda esperam o status antigo, porque o servidor pode responder "agendado"
+  // até a gravação chegar lá (editar de novo o que acabou de salvar é livre).
+  var _transitionLock = {}; // id → "busy" (gravando) | "held" (acabou de mudar de status)
+  var TRANSITION_HOLD_MS = 6000;
+  function lockTransition(ids, expected) {
+    var blocked = ids.some(function (id) {
+      if (_transitionLock[id] === "busy") return true;
+      if (_transitionLock[id] !== "held") return false;
+      var cur = DB.get("appointments", id);
+      return !cur || expected.indexOf(cur.status) === -1;
     });
+    if (blocked) return null;
+    ids.forEach(function (id) { _transitionLock[id] = "busy"; });
+    var btns = Utils.qsa("#active-modal-overlay .modal-foot .btn-primary").filter(function (b) { return !b.disabled; });
+    var labels = btns.map(function (b) { return b.innerHTML; });
+    btns.forEach(function (b) { b.disabled = true; b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Gravando…'; });
+    // now=true: nada foi gravado (conflito/erro) — libera na hora
+    return function (now) {
+      btns.forEach(function (b, i) { b.disabled = false; b.innerHTML = labels[i]; });
+      ids.forEach(function (id) {
+        var cur = now ? null : DB.get("appointments", id);
+        if (now || (cur && expected.indexOf(cur.status) !== -1)) { delete _transitionLock[id]; return; }
+        _transitionLock[id] = "held";
+        setTimeout(function () { if (_transitionLock[id] === "held") delete _transitionLock[id]; }, TRANSITION_HOLD_MS);
+      });
+    };
+  }
+  function runLocked(release, onOk) {
+    try { onOk(); } catch (e) { release(true); throw e; }
+    release(false);
   }
 
   // Mesma ideia de guardApptTransition, para "Fechar Conta" (vários
   // agendamentos de uma vez): só prossegue se TODOS ainda estiverem no
   // status esperado — `onConflict` recebe a lista dos que mudaram.
   function guardApptTransitionAll(ids, expectedStatuses, onOk, onConflict) {
-    if (!DB.hasRemote() || !ids.length) { onOk(); return; }
+    var release = lockTransition(ids, expectedStatuses);
+    if (!release) return;
+    if (!DB.hasRemote() || !ids.length) { runLocked(release, onOk); return; }
     Promise.all(ids.map(function (id) { return DB.fetchFresh("appointments", id); })).then(function (list) {
       var changed = [];
       list.forEach(function (fresh, i) {
         if (fresh && expectedStatuses.indexOf(fresh.status) === -1) changed.push(fresh);
       });
-      if (changed.length) { onConflict(changed); return; }
-      onOk();
-    });
+      if (changed.length) { release(true); onConflict(changed); return; }
+      runLocked(release, onOk);
+    }).catch(function (e) { release(true); throw e; });
   }
 
   // `servicesById`/`employeesById`/`clientsById`: Maps/objetos id→registro
@@ -1257,8 +1301,11 @@
     // de pacote vai sempre pelo fluxo individual (que cobra o pacote inteiro) e
     // atendimentos de pacote nunca entram no grupo.
     if (appt.packagePurchaseId) { openConcludeSingleModal(appt); return; }
+    // Sala alugada (Utils.isRenter): o cliente paga direto ao locatário, então
+    // nunca entra na conta conjunta do salão.
+    if (Utils.isRenterAppt(appt)) { openConcludeSingleModal(appt); return; }
     var group = DB.all("appointments").filter(function (x) {
-      return x.status === "agendado" && x.clientId === appt.clientId && x.date === appt.date && !x.packagePurchaseId;
+      return x.status === "agendado" && x.clientId === appt.clientId && x.date === appt.date && !x.packagePurchaseId && !Utils.isRenterAppt(x);
     }).sort(function (a, b) { return a.time.localeCompare(b.time); });
     if (group.length > 1) openConcludeChoiceModal(appt, group);
     else openConcludeSingleModal(appt);
@@ -1515,6 +1562,7 @@
   function registerTip(opts) {
     // opts: { amount, employeeId, employeeLabel, appt, service, client, payMethod, costCenter }
     if (!opts.amount || opts.amount <= 0 || !opts.employeeId) return;
+    if (Utils.isRenter(opts.employeeId)) return; // sala alugada: a gorjeta é direto dele
     DB.insert("transactions", {
       type: "receita",
       description: "Gorjeta - " + opts.employeeLabel + " - " + (opts.service ? opts.service.name : "Atendimento") + " - " + opts.client.name,
@@ -2196,7 +2244,9 @@
     // nada neste atendimento específico.
     var visiblePayMethods = methods.filter(function (p) { return !p.isPackage || pkgConsumeMatches.length > 0; });
 
+    var isRenterAppt = Utils.isRenter(employee);
     var body = '<div class="form-grid">' +
+      (isRenterAppt ? '<div class="form-field full" id="cc-renter-box"><div style="border:1px solid var(--color-info);background:var(--color-info-bg);color:var(--color-info);border-radius:var(--radius-md);padding:10px 12px;font-size:13px;"><i class="fa-solid fa-key"></i> <strong>' + Utils.escapeHtml(employee.name) + ' aluga a sala.</strong> O valor fica registrado só na agenda: não entra na receita do salão e não gera comissão. Produto do salão levado pelo cliente continua sendo venda do salão.</div></div>' : "") +
       depositConclusionBoxHtml("cc-deposit-box", dep) +
       (isPackageSale && packagePurchase ? '<div class="form-field full"><div style="border:1px solid var(--border-color);border-radius:var(--radius-md);padding:12px;background:var(--gray-50);font-size:13px;">' +
         'Venda do pacote "' + Utils.escapeHtml(packagePurchase.packageName) + '" (' + Utils.escapeHtml(packagePurchase.sizeLabel) + ', ' + packagePurchase.sessionsTotal + ' sessões). ' +
@@ -2400,6 +2450,8 @@
               return Object.assign({}, pp, { appointmentIds: (pp.appointmentIds || []).concat([appt.id]) });
             });
           });
+        } else if (isRenterAppt) {
+          // Sala alugada: nenhum lançamento financeiro do atendimento.
         } else if (isParceria) {
           // Usa o mesmo cálculo de Utils.apptCommissionSplit já usado pelo
           // Comissionamento (considera assistente, se houver) — a parte do
@@ -2498,7 +2550,7 @@
 
       DB.log("Agenda", "Concluiu o atendimento " + service.name + " - " + client.name +
         (isPkgPay ? " consumindo a sessão " + packageSessionIndexForLog + " de " + chosenPurchase.sessionsTotal + " do pacote \"" + chosenPurchase.packageName + "\" (comissão sobre " + Utils.fmtMoney(packageDilutedValue) + ", sem cobrança nova)" :
-         isParceria ? " como Parceria (divisão " + splitPct + "% profissional / " + round2(100 - splitPct) + "% salão, base " + Utils.fmtMoney(amount) + ")" : " (" + Utils.fmtMoney(amount) + (depApplied > 0 ? ", sendo " + Utils.fmtMoney(depApplied) + " já recebido de sinal e " + Utils.fmtMoney(chargeNow) + " recebido agora" : "") + ")") +
+         isParceria ? " como Parceria (divisão " + splitPct + "% profissional / " + round2(100 - splitPct) + "% salão, base " + Utils.fmtMoney(amount) + ")" : " (" + Utils.fmtMoney(amount) + (isRenterAppt ? ", sala alugada: fora do caixa do salão" : "") + (depApplied > 0 ? ", sendo " + Utils.fmtMoney(depApplied) + " já recebido de sinal e " + Utils.fmtMoney(chargeNow) + " recebido agora" : "") + ")") +
         (installments > 1 ? " em " + installments + "x no crédito" : "") +
         (extras.length ? " — pago em " + (extras.length + 1) + " formas: " + payMethod + " " + Utils.fmtMoney(round2(chargeNow - extrasSum)) + ", " + extras.map(function (e) { return e.method + (e.installments > 1 ? " " + e.installments + "x" : "") + " " + Utils.fmtMoney(e.amount); }).join(", ") : "") +
         (isPackageSale && packagePurchase ? " — venda do pacote \"" + packagePurchase.packageName + "\" (comissão desta sessão sobre " + Utils.fmtMoney(appt.price) + ")" : "") +
@@ -2508,7 +2560,7 @@
       // conclusão de atendimento deve gerar esse pedido para o cliente.
       if (window.Notificacoes) Notificacoes.queueReviewRequest(DB.get("appointments", appt.id));
       Modal.close();
-      Toast.show(isPkgPay ? "Atendimento concluído — sessão do pacote consumida, nenhuma cobrança gerada" : (isParceria ? "Atendimento concluído como Parceria — divisão de custo registrada" : "Atendimento concluído e lançamento financeiro gerado"), "success");
+      Toast.show(isPkgPay ? "Atendimento concluído — sessão do pacote consumida, nenhuma cobrança gerada" : (isParceria ? "Atendimento concluído como Parceria — divisão de custo registrada" : (isRenterAppt ? "Atendimento concluído — sala alugada, sem lançamento no caixa do salão" : "Atendimento concluído e lançamento financeiro gerado")), "success");
       render();
       }, function (fresh) {
         Modal.close();
@@ -3996,6 +4048,13 @@
       // validação — cria/altera/remove o lançamento financeiro do sinal.
       if (savedAppt && (depositOp || (a && !depLockedNow && !depReadOnly && apptHasDeposit(a) && depSaysYes))) {
         DB.batch(function () {
+          if (Utils.isRenterAppt(savedAppt)) {
+            // Sala alugada: o sinal fica anotado na agenda, sem lançamento no caixa
+            // do salão (e um lançamento antigo, de antes da troca de profissional, sai).
+            var renterDep = depositTxnOf(savedAppt);
+            if (renterDep && !renterDep.reconciled) { DB.remove("transactions", renterDep.id); DB.update("appointments", savedAppt.id, { depositTxnId: null }); }
+            return;
+          }
           if (depositOp && depositOp.kind === "create") {
             var depCreated = DB.insert("transactions", buildDepositTxn(savedAppt, depositOp.spec));
             DB.update("appointments", savedAppt.id, { depositTxnId: depCreated.id });

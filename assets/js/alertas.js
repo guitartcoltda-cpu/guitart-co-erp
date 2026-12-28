@@ -205,7 +205,7 @@
   // ================= 3) Profissionais com baixa produção =================
   function computeLowProduction(data) {
     var monthStart = data.today.slice(0, 8) + "01";
-    var providers = data.employees.filter(function (e) { return e.status === "ativo" && Number(e.commissionRate) > 0; });
+    var providers = data.employees.filter(function (e) { return e.status === "ativo" && Number(e.commissionRate) > 0 && !Utils.isRenter(e); });
 
     // Agrupa transações/agendamentos do mês por funcionário uma única vez
     // (em vez de varrer as duas listas inteiras para CADA profissional) —

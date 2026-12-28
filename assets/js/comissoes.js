@@ -604,6 +604,7 @@
     // com atendimento concluído com comissão específica (ex.: 20% combinado no
     // próprio agendamento) — o valor nunca aparecia para pagar.
     var employees = employeesAll.filter(function (e) {
+      if (Utils.isRenter(e)) return false; // sala alugada: não há comissão a pagar
       if (e.commissionRate > 0 || assistantIds[e.id] || tipsByEmployee[e.id]) return true;
       if ((apptsByMainId[e.id] || []).some(function (a) { return Number(a.commissionPercent) > 0; })) return true;
       // qualquer item ou pagamento no período (ex.: esporádico, consumo, pagamento sem item)
