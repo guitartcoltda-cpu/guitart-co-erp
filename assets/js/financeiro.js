@@ -59,6 +59,14 @@
     });
   }
 
+  // As formas de escrever um valor: 1041.66 · 1041,66 · 1.041,66
+  function amountKeys(v) {
+    var n = Math.round((Number(v) || 0) * 100) / 100;
+    var dot = n.toFixed(2), comma = dot.replace(".", ",");
+    var parts = comma.split(","), br = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".") + "," + parts[1];
+    return [dot, comma, br];
+  }
+
   function getFiltered() {
     var txns = DB.all("transactions");
     // Antes: DB.all("clients")/DB.all("employees") eram chamados (cada um
@@ -67,6 +75,11 @@
     // .find() varrendo a lista de novo. Agora os índices id→registro são
     // montados uma única vez por chamada, só quando há busca ativa.
     var clientsById = null, employeesById = null;
+    // Busca por VALOR (28/12/2026): se o termo só tem números (com ou sem
+    // "R$", ponto e vírgula), também procura no valor do lançamento, em
+    // qualquer escrita: "1041,66", "1.041,66", "1041.66", "R$ 150"...
+    var qNum = null;
+    if (state.search && /\d/.test(state.search) && /^[\sr$\d.,]+$/i.test(state.search)) qNum = state.search.replace(/r\$|\s/gi, "");
     if (state.search) {
       clientsById = {}; DB.all("clients").forEach(function (c) { clientsById[c.id] = c; });
       employeesById = {}; DB.all("employees").forEach(function (e) { employeesById[e.id] = e; });
@@ -82,7 +95,8 @@
         var cli = clientsById[t.clientId];
         var emp = employeesById[t.employeeId];
         var hay = (t.description + " " + (cli ? cli.name : "") + " " + (emp ? emp.name : "")).toLowerCase();
-        if (hay.indexOf(state.search) === -1) return false;
+        var byValue = qNum != null && amountKeys(t.amount).some(function (k) { return k.indexOf(qNum) !== -1; });
+        if (hay.indexOf(state.search) === -1 && !byValue) return false;
       }
       return true;
     }).sort(function (a, b) { return b.date.localeCompare(a.date) || (b.createdAt || "").localeCompare(a.createdAt || ""); });

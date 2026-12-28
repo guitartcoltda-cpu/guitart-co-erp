@@ -3143,7 +3143,11 @@
       // lista `services` (filtrada, ver acima), então busca-se direto no
       // banco em vez de procurar na lista filtrada, senão a duração cairia
       // no fallback de 30min em vez dos 60min fixos do pacote.
-      var svcId = a ? a.serviceId : (services[0] ? services[0].id : null);
+      // Novo agendamento (28/12/2026, pedido da equipe): o campo Serviço
+      // abre VAZIO — antes vinha com o primeiro serviço da lista e era
+      // preciso apagar para digitar. Duração/valor entram quando o serviço
+      // é escolhido (fillFromService).
+      var svcId = a ? a.serviceId : null;
       var svc = svcId ? DB.get("services", svcId) : null;
       return (svc && svc.durationMin) ? svc.durationMin : 30;
     })();
@@ -3178,7 +3182,7 @@
           'O profissional que concluir esta sessão recebe comissão sobre o valor diluído (' + Utils.fmtMoney(a.price) + ').' +
         '</div></div>'
       : "")) +
-      '<div class="form-field full" id="am-service-wrap"' + (isPackageLinked ? ' style="display:none;"' : "") + '><label>Serviço</label>' + NameCombo.html({ id: "am-service", items: services.map(function (s) { return { id: s.id, label: s.name + " (" + s.group + ")" }; }), value: a ? a.serviceId : (services[0] ? services[0].id : ""), placeholder: "Nome do serviço" }) + '</div>' +
+      '<div class="form-field full" id="am-service-wrap"' + (isPackageLinked ? ' style="display:none;"' : "") + '><label>Serviço</label>' + NameCombo.html({ id: "am-service", items: services.map(function (s) { return { id: s.id, label: s.name + " (" + s.group + ")" }; }), value: a ? a.serviceId : "", placeholder: "Nome do serviço" }) + '</div>' +
       '<div class="form-field"><label>Profissional</label>' + NameCombo.html({ id: "am-employee", items: [], value: "", placeholder: "Nome e sobrenome do profissional" }) + '</div>' +
       '<div class="form-field" id="am-price-wrap"' + (isPackageLinked ? ' style="display:none;"' : "") + '><label>Valor (R$)</label><input type="text" id="am-price"></div>' +
       '<div class="form-field"><label>Data</label><input type="date" id="am-date" value="' + (a ? a.date : (presets.date || selectedDate)) + '"></div>' +
