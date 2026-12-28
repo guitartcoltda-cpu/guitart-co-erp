@@ -55,6 +55,21 @@
   .cx-pend { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 14px; }
   .cx-pend div { background: var(--gray-50, #f7f7f8); border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
   .cx-pend span { font-size: 12px; color: var(--gray-500); }
+  .cx-point { display: flex; gap: 14px; justify-content: space-between; padding: 12px 14px; border: 1px solid var(--border-color); border-left-width: 4px; border-radius: var(--radius-md); }
+  .cx-point + .cx-point { margin-top: 8px; }
+  .cx-point.danger { border-left-color: var(--color-danger); } .cx-point.warning { border-left-color: var(--color-warning); } .cx-point.success { border-left-color: var(--color-success); }
+  .cx-point-tag { font-size: 12px; color: var(--gray-500); margin-bottom: 4px; }
+  .cx-point p { font-size: 13px; color: var(--gray-600); margin: 3px 0 0; }
+  .cx-point p.cx-do { color: var(--gray-800); }
+  .cx-point-val { text-align: right; white-space: nowrap; }
+  .cx-point-val span { display: block; font-size: 11.5px; color: var(--gray-500); }
+  .cx-stack { display: flex; gap: 2px; height: 18px; border-radius: 6px; overflow: hidden; margin-bottom: 12px; }
+  .cx-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 8px; }
+  .cx-point a, .cx-check a, #cx-losses a, #cx-rent a { color: var(--color-info); text-decoration: underline; }
+  @media (min-width: 1100px) { #cx-kpis { grid-template-columns: repeat(4, 1fr); } }
+  .cx-check { padding: 12px 0; border-bottom: 1px solid var(--border-color); }
+  .cx-check:last-child { border-bottom: 0; }
+  .cx-check .table-wrap { margin-top: 8px; }
 </style>
 </head>
 <body data-page="caixa-salao">
@@ -82,35 +97,153 @@
               <h2>Caixa do Salão</h2>
               <p id="cx-sub"></p>
             </div>
+            <div class="toolbar-actions"><button class="btn btn-secondary" id="cx-copy"><i class="fa-solid fa-copy"></i> Copiar resumo para o sócio</button></div>
           </div>
           <div class="filters-bar"><div id="cx-period"></div></div>
 
           <div class="kpi-grid" id="cx-kpis" style="margin-bottom:16px;"></div>
 
+          <div class="tabs" id="cx-tabs">
+            <button class="tab-btn active" data-cx-tab="geral">Visão geral</button>
+            <button class="tab-btn" data-cx-tab="evolucao">Evolução e custos fixos</button>
+            <button class="tab-btn" data-cx-tab="equipe">Equipe, serviços e movimento</button>
+            <button class="tab-btn" data-cx-tab="gastos">Despesas e perdas</button>
+            <button class="tab-btn" data-cx-tab="caixa">Fluxo de caixa</button>
+            <button class="tab-btn" data-cx-tab="dados">Conferência</button>
+          </div>
+
+          <div data-cx-pane="geral">
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Pontos para Discutir</h3><div class="card-header-sub">O que pede decisão neste período, do mais urgente ao que está funcionando</div></div></div>
+              <div class="card-body" id="cx-points"></div>
+            </div>
+          </div>
           <div class="grid-2 mb-16">
             <div class="card">
-              <div class="card-header"><div><h3>Resultado do Salão</h3><div class="card-header-sub">Pela data dos lançamentos: o que sobra para o salão depois dos profissionais, das taxas e das despesas</div></div></div>
+              <div class="card-header"><div><h3>Resultado do Salão</h3><div class="card-header-sub">Pela data dos lançamentos: o que sobra depois dos profissionais, das taxas e das despesas</div></div></div>
               <div class="card-body" id="cx-result"></div>
             </div>
+            <div class="card">
+              <div class="card-header"><div><h3>De Cada R$ 100 que Entram</h3><div class="card-header-sub">Para onde vai o dinheiro</div></div></div>
+              <div class="card-body" id="cx-per100"></div>
+            </div>
+          </div>
+          </div>
+
+          <div data-cx-pane="evolucao" style="display:none;">
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Mês a Mês</h3><div class="card-header-sub">Receita, margem, despesas e lucro do salão</div></div></div>
+              <div class="card-body" id="cx-months-chart"></div>
+            </div>
+          </div>
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Resultado por Mês</h3><div class="card-header-sub">Mês parcial ainda não fechou ou começou depois do dia 1º</div></div></div>
+              <div class="table-wrap" id="cx-months"></div>
+            </div>
+          </div>
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Contas Fixas</h3><div class="card-header-sub">Valor típico e meses em que faltou lançar</div></div></div>
+              <div class="table-wrap" id="cx-fixed"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><div><h3>Quanto Precisa Entrar</h3><div class="card-header-sub">O mínimo para pagar os custos fixos sem prejuízo</div></div></div>
+              <div class="card-body" id="cx-be"></div>
+            </div>
+          </div>
+          </div>
+
+          <div data-cx-pane="equipe" style="display:none;">
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Por Profissional</h3><div class="card-header-sub">Quanto cada um traz e quanto fica para o salão, antes dos produtos e das contas fixas</div></div></div>
+              <div class="table-wrap" id="cx-team"></div>
+            </div>
+          </div>
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Por Serviço</h3><div class="card-header-sub">Os 15 que mais faturam</div></div></div>
+              <div class="table-wrap" id="cx-services"></div>
+            </div>
+          </div>
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Dia da Semana</h3><div class="card-header-sub">Média de entrada por dia aberto</div></div></div>
+              <div class="card-body" id="cx-weekday"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><div><h3>Horário</h3><div class="card-header-sub">Atendimentos por hora de início</div></div></div>
+              <div class="card-body" id="cx-hours"></div>
+            </div>
+          </div>
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Formas de Pagamento</h3><div class="card-header-sub">Como os clientes pagam</div></div></div>
+              <div class="table-wrap" id="cx-pay"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><div><h3>Clientes</h3><div class="card-header-sub">Quem veio no período</div></div></div>
+              <div class="card-body" id="cx-clients"></div>
+            </div>
+          </div>
+          </div>
+
+          <div data-cx-pane="gastos" style="display:none;">
+          <div class="mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Despesas por Categoria</h3><div class="card-header-sub">Comparadas com a média dos meses anteriores</div></div></div>
+              <div class="table-wrap" id="cx-exp"></div>
+            </div>
+          </div>
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Perdas</h3><div class="card-header-sub">Dinheiro que deixou de entrar ou que escapou</div></div></div>
+              <div class="table-wrap" id="cx-losses"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><div><h3>10 Maiores Despesas</h3><div class="card-header-sub">Sem comissões</div></div></div>
+              <div class="table-wrap" id="cx-topexp"></div>
+            </div>
+          </div>
+          </div>
+
+          <div data-cx-pane="caixa" style="display:none;">
+          <div class="grid-2 mb-16">
             <div class="card">
               <div class="card-header"><div><h3>Fluxo de Caixa</h3><div class="card-header-sub">O que de fato entrou e saiu no período, e o que está a pagar</div></div></div>
               <div class="card-body" id="cx-cash"></div>
             </div>
+            <div class="card">
+              <div class="card-header"><div><h3>Taxas de Maquininha</h3><div class="card-header-sub">Por maquininha, e quanto fica com o salão</div></div></div>
+              <div class="card-body" id="cx-fees"></div>
+            </div>
           </div>
-
           <div class="card mb-16">
             <div class="card-header"><div><h3>Entradas, Saídas e Saldo Acumulado</h3><div class="card-header-sub">Dia a dia, no período</div></div></div>
             <div class="card-body"><div id="cx-chart"></div></div>
           </div>
+          <div class="card mb-16">
+            <div class="card-header"><div><h3>Movimento Diário</h3><div class="card-header-sub">Entradas (menos taxas), saídas pagas e saldo</div></div></div>
+            <div class="table-wrap"><table class="data-table" id="cx-daily"></table></div>
+          </div>
+          </div>
 
-          <div class="grid-2 mb-16">
+          <div data-cx-pane="dados" style="display:none;">
+          <div class="mb-16">
             <div class="card">
-              <div class="card-header"><div><h3>Movimento Diário</h3><div class="card-header-sub">Entradas (menos taxas), saídas pagas e saldo</div></div></div>
-              <div class="table-wrap"><table class="data-table" id="cx-daily"></table></div>
+              <div class="card-header"><div><h3>Dá para Confiar nos Números?</h3><div class="card-header-sub">O que pode estar distorcendo o resultado deste período</div></div></div>
+              <div class="card-body" id="cx-checks"></div>
             </div>
-            <div class="card">
-              <div class="card-header"><div><h3>Taxas de Maquininha</h3><div class="card-header-sub">Por maquininha, e quanto fica com o salão</div></div></div>
-              <div class="card-body" id="cx-fees"></div>
+          </div>
+          </div>
+
+          <div class="mb-16">
+            <div class="card" id="cx-rent-card">
+              <div class="card-header"><div><h3>Sala Alugada</h3><div class="card-header-sub">O salão ganha o aluguel; os atendimentos são de quem aluga e ficam fora da receita</div></div></div>
+              <div class="table-wrap" id="cx-rent"></div>
             </div>
           </div>
         </div>
@@ -132,6 +265,8 @@
   <script src="assets/js/period-filter.js"></script>
   <script src="assets/js/consumo.js"></script>
   <script src="assets/js/comissoes.js"></script>
+  <script src="assets/js/atendimentos-abertos.js"></script>
+  <script src="assets/js/caixa-analise.js"></script>
   <script src="assets/js/caixa-salao.js"></script>
 </body>
 </html>

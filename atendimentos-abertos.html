@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+  (function () {
+    try {
+      // 03/10/2026: restaura a sessão guardada por "Manter conectado" (localStorage) em aba nova
+      if (!sessionStorage.getItem('salao_erp_session') && !(function () {
+        try {
+          var p = JSON.parse(localStorage.getItem('salao_erp_session_persist') || 'null');
+          if (p && p.user && p.user.id && (Date.now() - (p.savedAt || 0)) < 15552000000) {
+            sessionStorage.setItem('salao_erp_session', JSON.stringify(p.user));
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      })()) {
+        var here = location.pathname.split('/').pop() || 'index.html';
+        location.replace('login.html?redirect=' + encodeURIComponent(here));
+      }
+    } catch (e) {}
+  })();
+</script>
+<script>
+  (function () {
+    try {
+      if (localStorage.getItem('salao_erp_theme') === 'dark') {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    } catch (e) {}
+  })();
+</script>
+<title>Atendimentos em Aberto · Guitart & Co.</title>
+<link rel="stylesheet" href="assets/vendor/fontawesome.min.css">
+<link rel="icon" href="assets/img/logo-guitart.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a0e18">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Guitart & Co.">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script src="assets/js/pwa.js" defer></script>
+<link rel="stylesheet" href="assets/css/style.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
+<script>window.PAGE_META = { title: "Atendimentos em Aberto", subtitle: "Tudo que ainda está como agendado e precisa ser finalizado" };</script>
+<style>
+  .aa-alert { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--border-color); border-left-width: 4px; border-radius: var(--radius-md); padding: 11px 14px; background: var(--bg-card); font-size: 13.5px; }
+  .aa-alert + .aa-alert { margin-top: 8px; }
+  .aa-alert i { margin-top: 2px; }
+  .aa-alert b { display: block; }
+  .aa-alert.danger { border-left-color: var(--color-danger); } .aa-alert.danger i { color: var(--color-danger); }
+  .aa-alert.warning { border-left-color: var(--color-warning); } .aa-alert.warning i { color: var(--color-warning); }
+  .aa-alert.info { border-left-color: var(--color-info); } .aa-alert.info i { color: var(--color-info); }
+  .aa-alert.success { border-left-color: var(--color-success); } .aa-alert.success i { color: var(--color-success); }
+  .aa-flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+  .aa-bulk { display: none; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border-color); background: var(--color-info-bg); font-size: 13px; }
+  .aa-bulk.on { display: flex; }
+  .aa-actions { display: flex; gap: 4px; justify-content: flex-end; }
+  #aa-emp a { color: var(--color-info); }
+  @media (min-width: 1100px) { #aa-kpis { grid-template-columns: repeat(4, 1fr); } }
+  .kpi-card.aa-late { border-color: var(--color-danger); }
+</style>
+</head>
+<body data-page="atendimentos-abertos">
+  <div id="page-loading-overlay" class="page-loading-overlay">
+    <img src="assets/img/logo-guitart.png" alt="Guitart & Co." class="page-loading-logo">
+    <div class="page-loading-spinner"></div>
+  </div>
+  <script>
+    // Rede de segurança: se por algum motivo o JavaScript da página
+    // travar/falhar antes de esconder este overlay (ver layout.js),
+    // não deixa a tela presa num carregamento infinito.
+    setTimeout(function () {
+      var ov = document.getElementById("page-loading-overlay");
+      if (ov) ov.classList.add("is-hidden");
+    }, 8000);
+  </script>
+  <div class="app-shell">
+    <div id="sidebar-placeholder"></div>
+    <div class="main-area">
+      <div id="topbar-placeholder"></div>
+      <main class="page-content">
+        <div id="aa-app">
+          <div class="toolbar">
+            <div class="toolbar-title">
+              <h2>Atendimentos em Aberto</h2>
+              <p id="aa-sub"></p>
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-secondary" id="aa-csv"><i class="fa-solid fa-file-csv"></i> Exportar CSV</button>
+              <a class="btn btn-primary" href="agenda.html"><i class="fa-solid fa-calendar-days"></i> Ir para a Agenda</a>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="aa-kpis" style="margin-bottom:16px;"></div>
+          <div id="aa-alerts" class="mb-16"></div>
+
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <div class="card-header"><div><h3>Por Profissional</h3><div class="card-header-sub">Quem precisa finalizar, quanto está parado e a taxa de finalização dos últimos 30 dias</div></div></div>
+              <div class="table-wrap"><table class="data-table" id="aa-emp"></table></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><div><h3>Há Quanto Tempo Está Parado</h3><div class="card-header-sub">Atendimentos atrasados, por tempo de atraso</div></div></div>
+              <div class="card-body" id="aa-aging"></div>
+            </div>
+          </div>
+
+          <div class="tabs" id="aa-tabs"></div>
+          <div class="filters-bar">
+            <div class="form-field ff-grow"><label>Buscar</label><input type="text" id="aa-search" placeholder="Cliente, serviço, telefone ou valor"></div>
+            <div class="form-field"><label>Profissional</label><select id="aa-f-emp"><option value="">Todos</option></select></div>
+            <div class="form-field"><label>Situação</label><select id="aa-f-flag">
+              <option value="">Todas</option><option value="billed">Já tem receita lançada</option><option value="dup">Possível duplicado</option>
+              <option value="attended">Cliente atendido no dia</option><option value="moved">Pode ter sido remarcado</option><option value="none">Sem indício</option>
+            </select></div>
+            <div class="form-field"><label>De</label><input type="date" id="aa-f-start"></div>
+            <div class="form-field"><label>Até</label><input type="date" id="aa-f-end"></div>
+            <button class="btn btn-ghost" id="aa-clear">Limpar filtros</button>
+          </div>
+          <div class="card">
+            <div class="aa-bulk" id="aa-bulk"></div>
+            <div class="table-wrap"><table class="data-table" id="aa-table"></table></div>
+            <div class="card-body small text-muted" id="aa-foot"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <div id="toast-stack"></div>
+
+  <script src="assets/js/env-config.js"></script>
+  <script src="assets/vendor/supabase.js"></script>
+  <script src="assets/js/db.js"></script>
+  <script src="assets/js/auth.js"></script>
+  <script src="assets/js/utils.js"></script>
+  <script src="assets/js/approvals.js"></script>
+  <script src="assets/js/recorrencia.js"></script>
+  <script src="assets/js/notificacoes.js"></script>
+  <script src="assets/js/layout.js"></script>
+  <script src="assets/js/atendimentos-abertos.js"></script>
+</body>
+</html>
