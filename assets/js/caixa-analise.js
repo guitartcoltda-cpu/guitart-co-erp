@@ -55,7 +55,7 @@
     var by = {}, orphans = [];
     tx.forEach(function (t) {
       if (!appts[t.appointmentId]) { if (!t.isTip) orphans.push(t); return; }
-      if (t.isTip || t.productId || dupIds[t.id]) return;
+      if (t.isTip || t.productId || dupIds[t.id] || /^complemento de pagamento/i.test(t.description || "")) return;
       (by[t.appointmentId] = by[t.appointmentId] || []).push(t);
     });
     var over = [];
@@ -231,7 +231,8 @@
     });
 
     var checks = dataChecks(range);
-    checks.missing = fixed.filter(function (f) { return f.missing.length && f.months >= 1 && f.typical >= 100; });
+    checks.missing = fixed.filter(function (f) { return f.missing.length && f.typical >= 100 && (f.months >= 2 || /alugu|contabil/i.test(f.cat)); }); // 1 mês só pode ser conta nova
+    checks.deleted = DB.all("activityLog").filter(function (l) { return /^Excluiu o agendamento/.test(l.description || "") && inR(String(l.timestamp || l.createdAt || "").slice(0, 10)); }).length;
     checks.estimatedFee = cur.fees.estimated;
     checks.bankLines = DB.all("bankLines").filter(function (b) { return inR(b.date); }).length;
     checks.noMethod = txR.filter(function (t) { return !t.paymentMethod; }).length;
@@ -287,6 +288,7 @@
     if (d.open && d.open.late.length) add(d.open.lateValue > r.receita * 0.03 || d.open.old.length > 5 ? "alta" : "media", "Agenda", d.open.late.length + " atendimentos sem finalização", "Somam " + money(d.open.lateValue) + " que não viraram receita. O mais antigo é de " + Utils.fmtDate(d.open.oldest.a.date) + ".", "Finalizar todo dia antes de fechar o salão.", d.open.lateValue, "atendimentos-abertos.html");
     var tot = d.appt.conc.length + d.appt.falt.length + d.appt.canc.length;
     if (tot >= 20 && (d.appt.falt.length + d.appt.canc.length) / tot > 0.08) add("media", "Agenda", pct((d.appt.falt.length + d.appt.canc.length) / tot * 100, 0) + " dos horários foram perdidos", d.appt.canc.length + " cancelamentos e " + d.appt.falt.length + " faltas, " + money(L.canc.value + L.falta.value) + " em serviços.", "Confirmar na véspera e pedir sinal nos serviços longos.", L.canc.value + L.falta.value);
+    if (d.appt.conc.length >= 50 && !d.appt.falt.length && !d.appt.canc.length) add("media", "Agenda", "Faltas e cancelamentos não estão sendo registrados", d.appt.conc.length + " serviços concluídos e nenhuma falta ou cancelamento no período" + (d.checks.deleted ? ", mas " + d.checks.deleted + " agendamentos foram excluídos" : "") + ".", "Usar Faltou ou Cancelar em vez de excluir: só assim dá para medir quanto se perde e quem falta sempre.", null);
     if (L.desc.value > r.receita * 0.03) add("media", "Preços", money(L.desc.value) + " cobrados abaixo da tabela", L.desc.n + " atendimentos com preço menor que o do cadastro.", "Definir quem pode dar desconto e até quanto, ou atualizar a tabela se o preço real é outro.", L.desc.value);
 
     // equipe e movimento
