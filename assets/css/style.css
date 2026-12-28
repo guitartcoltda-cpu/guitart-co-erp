@@ -247,6 +247,8 @@ img.avatar-img, .avatar { flex-shrink: 0; }
   transition: background .12s ease, color .12s ease;
 }
 .sidebar-nav a .nav-icon { width: 18px; text-align: center; opacity: .9; font-size: 15px; }
+.sidebar-nav a .nav-count { margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 10px; background: var(--color-danger); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
+.sidebar-nav a .nav-count[hidden] { display: none; }
 .sidebar-nav a:hover { background: var(--sidebar-bg-hover); color: #fff; }
 .sidebar-nav a.active {
   background: linear-gradient(90deg, rgba(var(--color-primary-rgb),.65), rgba(var(--color-primary-rgb),.22));
