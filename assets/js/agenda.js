@@ -1710,13 +1710,15 @@
   // 16/12/2026: Pix volta a ter taxa QUANDO a maquininha escolhida cobra Pix
   // (ex.: PagBank 0,99% — sexta e sábado). Sem maquininha escolhida, Pix
   // continua sem taxa.
-  function feeRateFor(payMethod, installments, machineId) {
+  function feeRateFor(payMethod, installments, machineId, dateIso) {
+    var day = dateIso || Utils.todayISO(); // taxa vigente no dia do atendimento
     if (payMethod === "Pix") {
-      var pm = machineId ? DB.get("cardMachines", machineId) : null;
+      var pm = machineId ? Utils.machineRatesAt(DB.get("cardMachines", machineId), day) : null;
       return pm && Number(pm.feePixPercent) > 0 ? Number(pm.feePixPercent) : null;
     }
     if (payMethod !== "Cartão de Crédito" && payMethod !== "Cartão de Débito") return null;
     function rateOf(m) {
+      m = Utils.machineRatesAt(m, day);
       if (payMethod === "Cartão de Crédito") {
         var table = m.installmentFeesCredit || {};
         var v = (installments && installments > 1) ? table[String(installments)] : undefined;
@@ -1790,7 +1792,7 @@
   // getAmount: função que devolve o valor cobrado atual (lida no momento do
   // sync, não travada num valor fixo) — no "Concluir Atendimento" é o campo
   // Valor Cobrado; no "Fechar Conta" é o Total somado de todos os itens.
-  function wireFeeBreakdown(box, prefix, paySelect, installmentsCtrl, getAmount) {
+  function wireFeeBreakdown(box, prefix, paySelect, installmentsCtrl, getAmount, dateIso) {
     var wrap = box.querySelector("#" + prefix + "-fee-breakdown");
     var machineField = box.querySelector("#" + prefix + "-machine-field");
     var machineSelect = box.querySelector("#" + prefix + "-machine");
@@ -1812,7 +1814,7 @@
     function sync() {
       var machineId = machineSelect ? machineSelect.value : "";
       var installments = installmentsCtrl.getInstallments();
-      var rate = feeRateFor(paySelect.value, installments, machineId);
+      var rate = feeRateFor(paySelect.value, installments, machineId, dateIso);
       if (rate === null) {
         wrap.style.display = "none";
         if (machineField) machineField.style.display = "none";
@@ -1902,7 +1904,7 @@
       var usesMachine = isCredit || method === "Cartão de Débito" || method === "Pix";
       var inst = isCredit ? (parseInt(row.querySelector(".sp-inst").value, 10) || 1) : null;
       var machineId = usesMachine ? (row.querySelector(".sp-mach").value || null) : null;
-      var rate = feeRateFor(method, inst, machineId);
+      var rate = feeRateFor(method, inst, machineId, dateIso);
       var payerVisible = rate !== null;
       return {
         method: method, amount: round2(Utils.moneyMaskToFloat(row.querySelector(".sp-amount")) || 0),
@@ -2359,7 +2361,7 @@
     // Com sinal já recebido, só o RESTANTE passa pela maquininha/recebimento agora.
     function ccChargeNow() { return Math.max(0, round2((Utils.moneyMaskToFloat(amountInput) || 0) - dep.amount)); }
     var split = null; // pagamento em mais de uma forma (ver wireSplitPayments)
-    var feeCtrl = wireFeeBreakdown(box, "cc", paySelect, installmentsCtrl, function () { return Math.max(0, round2(ccChargeNow() - (split ? split.sum() : 0))); });
+    var feeCtrl = wireFeeBreakdown(box, "cc", paySelect, installmentsCtrl, function () { return Math.max(0, round2(ccChargeNow() - (split ? split.sum() : 0))); }, appt.date);
     split = wireSplitPayments(box, "cc", methods, appt.date, function () { return ccChargeNow(); }, function () { feeCtrl.sync(); });
     (function wireFeeSync() {
       var installmentsSelectEl = box.querySelector("#cc-installments");
@@ -2706,7 +2708,7 @@
     // Com sinais já recebidos, só o RESTANTE (total − sinais) passa pela maquininha/recebimento agora.
     function ccgChargeNow() { return Math.max(0, round2((Utils.moneyMaskToFloat(box.querySelector("#ccg-total")) || 0) - groupDepTotal)); }
     var splitG = null;
-    var feeCtrlG = wireFeeBreakdown(box, "ccg", paySelectG, installmentsCtrlG, function () { return Math.max(0, round2(ccgChargeNow() - (splitG ? splitG.sum() : 0))); });
+    var feeCtrlG = wireFeeBreakdown(box, "ccg", paySelectG, installmentsCtrlG, function () { return Math.max(0, round2(ccgChargeNow() - (splitG ? splitG.sum() : 0))); }, group[0].date);
     splitG = wireSplitPayments(box, "ccg", methods, group[0].date, function () { return ccgChargeNow(); }, function () { feeCtrlG.sync(); });
 
     function isGroupParceria() { return isParceriaMethod(paySelectG.value, methods); }

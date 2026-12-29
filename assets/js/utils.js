@@ -690,8 +690,30 @@
       var id = sc.days[String(wd)];
       return id ? DB.get("cardMachines", id) : null;
     },
+    // TAXA COM DATA (29/12/2026): quando a operadora muda as taxas, as antigas
+    // ficam em m.ratesHistory = [{ until, ...taxas }] e continuam valendo para
+    // as vendas até `until`; as do cadastro valem dali em diante. Assim uma
+    // tabela nova não altera meses já fechados.
+    MACHINE_RATE_FIELDS: ["feeDebitPercent", "feeCreditPercent", "feePixPercent", "otherTaxesPercent", "installmentFeesCredit"],
+    machineRatesAt: function (m, dateIso) {
+      if (!m || !dateIso || !Array.isArray(m.ratesHistory) || !m.ratesHistory.length) return m;
+      var h = m.ratesHistory.filter(function (x) { return x && x.until && dateIso <= x.until; }).sort(function (a, b) { return a.until.localeCompare(b.until); })[0];
+      return h ? Object.assign({}, m, h) : m;
+    },
+    // Desde quando valem as taxas atuais do cadastro ("" = desde sempre).
+    machineRatesSince: function (m) {
+      var last = ((m && m.ratesHistory) || []).reduce(function (x, h) { return h.until > x ? h.until : x; }, "");
+      return last ? Utils.addDays(last, 1) : "";
+    },
+    // Histórico depois de gravar taxas novas valendo a partir de `from`.
+    machineHistoryWith: function (m, from) {
+      var until = Utils.addDays(from, -1), prev = Utils.machineRatesAt(m, until), h = { until: until };
+      Utils.MACHINE_RATE_FIELDS.forEach(function (k) { h[k] = k === "installmentFeesCredit" ? Object.assign({}, prev[k] || {}) : (Number(prev[k]) || 0); });
+      return ((m && m.ratesHistory) || []).filter(function (x) { return x.until < until; }).concat([h]);
+    },
     machineRatePercent: function (t, m) {
       if (!t || !m || t.feePaidBy === "cliente") return 0;
+      m = Utils.machineRatesAt(m, t.date);
       var num = function (v) { var n = Number(v); return isFinite(n) ? n : 0; };
       var other = num(m.otherTaxesPercent);
       if (t.paymentMethod === "Pix") return num(m.feePixPercent);

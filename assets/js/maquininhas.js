@@ -112,18 +112,19 @@
   // aquela parcela cadastrada na tabela, usa a taxa exata daquela parcela;
   // senão cai para feeCreditPercent, exatamente como antes (nenhuma mudança
   // para vendas à vista ou para lançamentos antigos sem `installments`).
-  function machineCreditRate(m, n) {
+  function machineCreditRate(m, n, dateIso) {
+    m = Utils.machineRatesAt(m, dateIso); // taxa vigente no dia da venda
     var table = m.installmentFeesCredit || {};
     var v = (n && n > 1) ? table[String(n)] : undefined;
     var base = (v !== undefined && v !== null && v !== "") ? v : (m.feeCreditPercent || 0);
     return base + (m.otherTaxesPercent || 0);
   }
-  function creditRateForInstallments(n) {
+  function creditRateForInstallments(n, dateIso) {
     var active = getActiveMachines();
     var machine = state.simMachineId ? DB.get("cardMachines", state.simMachineId) : null;
-    if (machine) return machineCreditRate(machine, n);
+    if (machine) return machineCreditRate(machine, n, dateIso);
     if (!active.length) return 0;
-    var total = active.reduce(function (s, m) { return s + machineCreditRate(m, n); }, 0);
+    var total = active.reduce(function (s, m) { return s + machineCreditRate(m, n, dateIso); }, 0);
     return total / active.length;
   }
 
@@ -154,14 +155,23 @@
   function rateForTxn(t, rates) {
     if (t.feePaidBy === "cliente") return 0;
     var machine = !state.simMachineId ? (Utils.machineForTxn ? Utils.machineForTxn(t) : (t.cardMachineId ? DB.get("cardMachines", t.cardMachineId) : null)) : null;
+    machine = Utils.machineRatesAt(machine, t.date);
     if (t.paymentMethod === "Pix") return machine ? (Number(machine.feePixPercent) || 0) : 0;
     if (t.paymentMethod === "Cartão de Crédito") {
-      return machine ? machineCreditRate(machine, t.installments) : creditRateForInstallments(t.installments);
+      return machine ? machineCreditRate(machine, t.installments, t.date) : creditRateForInstallments(t.installments, t.date);
     }
     if (machine && t.paymentMethod === "Cartão de Débito") {
       return (machine.feeDebitPercent || 0) + (machine.otherTaxesPercent || 0);
     }
+    if (t.paymentMethod === "Cartão de Débito") return debitRateAt(t.date);
     return rates[t.paymentMethod] || 0;
+  }
+
+  // Débito sem maquininha conhecida (ou na simulação), com a taxa do dia.
+  function debitRateAt(dateIso) {
+    var sim = state.simMachineId ? DB.get("cardMachines", state.simMachineId) : null;
+    var list = (sim ? [sim] : getActiveMachines()).map(function (m) { return Utils.machineRatesAt(m, dateIso); });
+    return list.length ? list.reduce(function (s, m) { return s + (m.feeDebitPercent || 0) + (m.otherTaxesPercent || 0); }, 0) / list.length : 0;
   }
 
   function populateSimSelect() {
@@ -298,7 +308,7 @@
       '<th></th></tr></thead><tbody>' +
       rows.map(function (m) {
         return '<tr>' +
-          '<td><span class="font-bold">' + Utils.escapeHtml(m.name) + '</span>' + (m.cnpj ? '<div class="small text-muted">' + Utils.escapeHtml(m.cnpj) + '</div>' : '') + '</td>' +
+          '<td><span class="font-bold">' + Utils.escapeHtml(m.name) + '</span>' + (m.cnpj ? '<div class="small text-muted">' + Utils.escapeHtml(m.cnpj) + '</div>' : '') + (Utils.machineRatesSince(m) ? '<div class="small text-muted">taxas desde ' + Utils.fmtDate(Utils.machineRatesSince(m)) + '</div>' : '') + '</td>' +
           '<td class="small text-muted">' + Utils.escapeHtml(m.operator || "-") + '</td>' +
           '<td class="text-right text-num">' + fmtPct(m.feeCreditPercent) + '</td>' +
           '<td class="text-right text-num">' + fmtPct(m.feeDebitPercent) + '</td>' +
@@ -348,8 +358,14 @@
       if (v === undefined || v === null || v === "") continue;
       rows += '<tr><td>' + n + 'x</td><td class="text-right text-num">' + fmtPct(v) + '</td></tr>';
     }
-    var body = '<div class="table-wrap"><table class="data-table"><thead><tr><th>Parcelas</th><th class="text-right">Taxa</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-      (m.notes ? '<div class="small text-muted mt-12">' + Utils.escapeHtml(m.notes) + '</div>' : '');
+    var hist = (m.ratesHistory || []).slice().sort(function (a, b) { return b.until.localeCompare(a.until); });
+    var histHtml = hist.length ? '<h4 style="font-size:14px;margin:16px 0 6px;">Taxas anteriores</h4><div class="small text-muted mb-8">Continuam valendo para as vendas até a data indicada.</div>' + hist.map(function (h) {
+      var ks = Object.keys(h.installmentFeesCredit || {}).sort(function (a, b) { return a - b; });
+      return '<div class="small" style="margin-bottom:8px;"><b>Até ' + Utils.fmtDate(h.until) + ':</b> débito ' + fmtPct(h.feeDebitPercent) + ' · 1x ' + fmtPct(h.feeCreditPercent) + ks.map(function (k) { return ' · ' + k + 'x ' + fmtPct(h.installmentFeesCredit[k]); }).join("") + '</div>';
+    }).join("") : '';
+    var since = Utils.machineRatesSince(m);
+    var body = (since ? '<div class="small text-muted mb-8">Valem para as vendas a partir de <b>' + Utils.fmtDate(since) + '</b>. Débito: ' + fmtPct(m.feeDebitPercent) + '.</div>' : '') + '<div class="table-wrap"><table class="data-table"><thead><tr><th>Parcelas</th><th class="text-right">Taxa</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      (m.notes ? '<div class="small text-muted mt-12">' + Utils.escapeHtml(m.notes) + '</div>' : '') + histHtml;
     var foot = '<button class="btn btn-secondary" data-close-modal>Fechar</button>';
     Modal.open({ title: "Tabela de Parcelamento — " + m.name, bodyHtml: body, footHtml: foot });
   }
@@ -396,6 +412,7 @@
         '<label>Tabela de Parcelamento (Crédito) — taxa por nº de parcelas</label>' +
         installmentGridHtml(m) +
       '</div>' +
+      (m ? '<div class="form-field full"><label>Estas taxas valem a partir de</label><input type="date" id="mq-rates-from" value="' + Utils.machineRatesSince(m) + '"><div class="small text-muted" style="margin-top:4px;">Mudou a taxa? Informe o dia: as vendas anteriores continuam com a taxa antiga. Sem data, vale a partir de hoje.</div></div>' : '') +
       '<div class="form-field full"><label>Observações</label><textarea id="mq-notes" rows="2" placeholder="Ex.: taxa negociada, prazo de recebimento, aluguel de equipamento...">' + (m ? Utils.escapeHtml(m.notes || "") : "") + '</textarea></div>' +
       '</div>';
     var foot = '<button class="btn btn-secondary" data-close-modal>Cancelar</button><button class="btn btn-primary" id="mq-save">Salvar Maquininha</button>';
@@ -428,8 +445,20 @@
         notes: box.querySelector("#mq-notes").value.trim()
       };
       if (m) {
+        var ratesOf = function (x) { return JSON.stringify([Number(x.feeDebitPercent) || 0, Number(x.feeCreditPercent) || 0, Number(x.feePixPercent) || 0, Number(x.otherTaxesPercent) || 0, Object.keys(x.installmentFeesCredit || {}).sort().map(function (k) { return [k, Number(x.installmentFeesCredit[k])]; })]); };
+        var fromInp = box.querySelector("#mq-rates-from").value, sinceNow = Utils.machineRatesSince(m), changed = ratesOf(patch) !== ratesOf(m), note = "";
+        if (changed) {
+          var from = fromInp && fromInp !== sinceNow ? fromInp : Utils.todayISO();
+          patch.ratesHistory = Utils.machineHistoryWith(m, from);
+          note = " — taxas novas a partir de " + Utils.fmtDate(from);
+        } else if (sinceNow && fromInp && fromInp !== sinceNow) {
+          // só corrigiu a data de início das taxas atuais
+          var old = m.ratesHistory.slice().sort(function (a, b) { return a.until.localeCompare(b.until); }), lastH = old.pop(), untilN = Utils.addDays(fromInp, -1);
+          patch.ratesHistory = old.filter(function (x) { return x.until < untilN; }).concat([Object.assign({}, lastH, { until: untilN })]);
+          note = " — taxas atuais passam a valer a partir de " + Utils.fmtDate(fromInp);
+        }
         DB.update("cardMachines", m.id, patch);
-        DB.log("Maquininhas", "Atualizou a maquininha " + name);
+        DB.log("Maquininhas", "Atualizou a maquininha " + name + note);
         Toast.show("Maquininha atualizada", "success");
       } else {
         DB.insert("cardMachines", patch);
