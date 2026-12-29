@@ -181,7 +181,7 @@
     qs("aa-kpis").innerHTML = [
       kpi("Atrasados", String(d.late.length), "fa-triangle-exclamation", "#c23b3b", "#fbe6e6", "sem finalização", d.late.length ? "aa-late" : ""),
       kpi("Valor parado", money(d.lateValue), "fa-sack-dollar", "#b7791f", "#fdf2df", "ainda não virou receita"),
-      kpi("Comissão parada", money(d.lateCommission), "fa-percent", "#4a3aa7", "#ece8f8", "a equipe só recebe ao finalizar"),
+      kpi("Comissão parada", money(d.lateCommission), "fa-percent", "#4a3aa7", "#ece8f8", "entra no fechamento em aberto ao concluir"),
       kpi("Mais antigo", d.oldest ? days(d.oldest.daysLate) : "-", "fa-clock-rotate-left", "#c23b3b", "#fbe6e6", d.oldest ? Utils.fmtDate(d.oldest.a.date) + " · " + Utils.escapeHtml(d.oldest.client ? d.oldest.client.name : "-") : "nada atrasado"),
       kpi("Mais de 7 dias", String(d.old.length), "fa-calendar-xmark", "#c23b3b", "#fbe6e6", "atrasos antigos para resolver"),
       kpi("Ainda hoje", String(d.hoje.length), "fa-calendar-day", "#0eb8d9", "#dbf7fc", money(d.hojeValue)),

@@ -194,10 +194,10 @@
     var range = currentRange();
     var employeesAll = DB.all("employees");
     var appointments = DB.all("appointments").filter(function (a) {
-      return a.employeeId === employeeId && a.status === "concluido" && a.date >= range.start && a.date <= range.end;
+      return a.employeeId === employeeId && a.status === "concluido" && Utils.commDate(a) >= range.start && Utils.commDate(a) <= range.end;
     }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
     var appointmentsAsAssistant = DB.all("appointments").filter(function (a) {
-      return a.assistantId === employeeId && a.status === "concluido" && a.date >= range.start && a.date <= range.end;
+      return a.assistantId === employeeId && a.status === "concluido" && Utils.commDate(a) >= range.start && Utils.commDate(a) <= range.end;
     }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
     var services = DB.all("services"), clients = DB.all("clients");
     // BUG CORRIGIDO (19/09/2026, incidente relatado pelo usuário): um
@@ -307,10 +307,10 @@
     if (!e) return null;
     var employeesAll = DB.all("employees");
     var appointments = DB.all("appointments").filter(function (a) {
-      return a.employeeId === employeeId && a.status === "concluido" && Utils.monthKey(a.date) === monthKey;
+      return a.employeeId === employeeId && a.status === "concluido" && Utils.monthKey(Utils.commDate(a)) === monthKey;
     }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
     var appointmentsAsAssistant = DB.all("appointments").filter(function (a) {
-      return a.assistantId === employeeId && a.status === "concluido" && Utils.monthKey(a.date) === monthKey;
+      return a.assistantId === employeeId && a.status === "concluido" && Utils.monthKey(Utils.commDate(a)) === monthKey;
     }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
     var services = DB.all("services"), clients = DB.all("clients");
     // Mesma correção de computeForEmployeeCurrent (19/09/2026) aplicada
@@ -456,7 +456,7 @@
         ? '<table class="data-table ec-pay-items-tbl"><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th class="text-right">Valor do Atendimento</th><th class="text-right">Comissão</th></tr></thead><tbody>' +
           pis.map(function (x) {
             var out = x.it.date < range.start || x.it.date > range.end;
-            return '<tr' + (out ? ' class="text-muted"' : '') + '><td>' + Utils.fmtDate(x.it.date) + ((x.it.ref || {}).time ? " · " + x.it.ref.time : "") + (out ? ' <span class="small">(fora do período)</span>' : '') + '</td>' +
+            return '<tr' + (out ? ' class="text-muted"' : '') + '><td>' + Utils.fmtDate((x.it.kind === "am" || x.it.kind === "as" || x.it.kind === "par") ? x.it.ref.date : x.it.date) + ((x.it.ref || {}).time ? " · " + x.it.ref.time : "") + (out ? ' <span class="small">(fora do período)</span>' : '') + Utils.lateNoteHtml(x.it.kind === "tax" ? x.it.ref.appt : x.it.ref) + '</td>' +
               '<td>' + (KIND_LABEL[x.it.kind] || x.it.kind) + '</td>' +
               '<td>' + Utils.escapeHtml(itemDescription(x.it, data)) + '</td>' +
               '<td class="text-right text-num text-muted">' + ((x.it.kind === "am" || x.it.kind === "as" || x.it.kind === "par") ? Utils.fmtMoney(Number((x.it.ref || {}).price) || 0) : "-") + '</td>' +
@@ -707,7 +707,7 @@
           // o valor negociado e o desconto correspondente.
           var parceriaBadge = isParc ? ' <span class="badge badge-info">Parceria</span>' : '';
           return '<tr' + (isParc ? ' class="text-muted"' : '') + '>' +
-            '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + '</td>' +
+            '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + Utils.lateNoteHtml(a) + '</td>' +
             '<td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
             '<td>' + Utils.escapeHtml(s ? s.name : "-") + asstLabel + parceriaBadge + '</td>' +
             '<td class="text-right text-num">' + Utils.fmtMoney(isParc ? 0 : a.price) + '</td>' +
@@ -745,7 +745,7 @@
             var mainEmp = data.employeesAll.find(function (x) { return x.id === a.employeeId; });
             // Parceria não gera comissão para o assistente — R$ 0,00, como no subtotal (19/11/2026).
             var commission = Utils.isParceriaAppt(a) ? 0 : Utils.apptCommissionSplit(a, mainEmp).assistantCommission;
-            return '<tr><td>' + Utils.fmtDate(a.date) + ' · ' + a.time + '</td><td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
+            return '<tr><td>' + Utils.fmtDate(a.date) + ' · ' + a.time + Utils.lateNoteHtml(a) + '</td><td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
               '<td>' + Utils.escapeHtml(s ? s.name : "-") + '</td><td>' + Utils.escapeHtml(mainEmp ? mainEmp.name : "-") + '</td>' +
               '<td class="text-right text-num">' + Utils.fmtMoney(Utils.isParceriaAppt(a) ? 0 : (Number(a.price) || 0)) + '</td>' +
               '<td class="text-right text-num font-bold">' + Utils.fmtMoney(commission) + '</td>' + statusCell("as:" + a.id, L) + '</tr>';
@@ -863,7 +863,7 @@
             var t = f.txn;
             feeSum += f.fee;
             var forma = t.paymentMethod + (t.paymentMethod === "Cartão de Crédito" ? " " + (Number(t.installments) || 1) + "x" : "");
-            return '<tr><td>' + Utils.fmtDate(f.date) + '</td>' +
+            return '<tr><td>' + Utils.fmtDate(f.appt.date) + Utils.lateNoteHtml(f.appt) + '</td>' +
               '<td>' + Utils.escapeHtml(c ? c.name : "-") + '<div class="small text-muted">' + Utils.escapeHtml(sv ? sv.name : "") + '</div></td>' +
               '<td>' + Utils.escapeHtml(forma) + '<div class="small text-muted">' + Utils.escapeHtml(f.machine ? f.machine.name : "-") + (t.isDeposit ? " · sinal" : "") + '</div></td>' +
               '<td class="text-right text-num">' + Utils.fmtMoney(t.amount) + '</td>' +

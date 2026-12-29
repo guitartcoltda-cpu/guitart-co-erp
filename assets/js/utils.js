@@ -576,6 +576,54 @@
     },
     isRenterAppt: function (a) { return !!(a && a.employeeId && Utils.isRenter(a.employeeId)); },
 
+    // ------------------------------------------------------------------
+    // ATENDIMENTO CONCLUÍDO COM ATRASO (29/12/2026, decisão do João): se o
+    // período do atendimento já foi pago ao profissional, a comissão entra no
+    // FECHAMENTO EM ABERTO (dia da conclusão), e não na data antiga — nos
+    // pagamentos antigos, gravados só pelo período, ela contaria como paga e o
+    // profissional não receberia. Fica gravado em appointment.commissionDate;
+    // data do atendimento, receita e fechamentos pagos não mudam. Gorjeta,
+    // consumo e taxa do mesmo atendimento acompanham.
+    // ------------------------------------------------------------------
+    commDate: function (a) {
+      return a && a.commissionDate && a.date && a.commissionDate > a.date ? a.commissionDate : (a ? a.date : null);
+    },
+    // Data de comissão de um registro ligado a um atendimento (gorjeta, consumo).
+    linkedCommDate: function (rec) {
+      if (!rec || !rec.appointmentId || !rec.date) return rec ? rec.date : null;
+      Utils._patchDbForLedger();
+      if (!Utils._lateApptCache) {
+        var m = {};
+        DB.all("appointments").forEach(function (a) { if (a.commissionDate && Utils.commDate(a) !== a.date) m[a.id] = a.commissionDate; });
+        Utils._lateApptCache = m;
+        setTimeout(function () { Utils._lateApptCache = null; }, 0);
+      }
+      var d = Utils._lateApptCache[rec.appointmentId];
+      return d && d > rec.date ? d : rec.date;
+    },
+    lateNoteText: function (a) { return Utils.commDate(a) !== (a || {}).date && a ? "concluído em " + Utils.fmtDate(a.commissionDate) : ""; },
+    lateNoteHtml: function (a) {
+      var t = Utils.lateNoteText(a);
+      return t ? '<div class="small text-muted" title="O período deste atendimento já estava pago; a comissão entrou neste fechamento.">' + t + '</div>' : "";
+    },
+    // Na conclusão: devolve o dia de hoje quando o período do atendimento já
+    // foi pago ao profissional ou ao assistente; senão null (vale a data normal).
+    lateCommissionDate: function (appt) {
+      var today = Utils.todayISO();
+      if (!appt || !appt.date || appt.date >= today || appt.commissionDate || Utils.isRenterAppt(appt)) return null;
+      // já tinha sido concluído antes (pode já ter sido pago): não muda de lugar
+      if (DB.all("transactions").some(function (t) { return t.appointmentId === appt.id && t.type === "receita" && !t.isDeposit; })) return null;
+      if (DB.voidedTransactions && DB.voidedTransactions().some(function (t) { return t.appointmentId === appt.id; })) return null;
+      var L = Utils.commissionLedger();
+      var ids = [appt.employeeId, appt.assistantId].filter(Boolean);
+      var paid = L.payments.some(function (t) {
+        if (ids.indexOf(t.employeeId) === -1) return false;
+        var cov = Utils.commissionPaymentCoverage(t);
+        return !!cov && cov.end >= appt.date;
+      }) || ids.some(function (id) { return (L.byEmp[id] || []).some(function (it) { return it.closed && it.date >= appt.date; }); });
+      return paid ? today : null;
+    },
+
     commissionItems: function () {
       var round2 = function (n) { return Math.round(n * 100) / 100; };
       var items = [];
@@ -590,21 +638,22 @@
       DB.all("appointments").forEach(function (a) {
         if (a.status !== "concluido" || !a.date) return;
         var split = Utils.apptCommissionSplit(a, emps[a.employeeId]);
+        var cd = Utils.commDate(a);
         // sala alugada: nada a pagar ao locatário (só ao assistente do salão, se houver)
-        if (Utils.isRenter(emps[a.employeeId])) { if (a.assistantId) push("as:" + a.id, "as", a.assistantId, a.date, split.assistantCommission, a); return; }
-        if (Utils.isParceriaAppt(a)) { push("par:" + a.id, "par", a.employeeId, a.date, -split.mainCommission, a); return; }
-        push("am:" + a.id, "am", a.employeeId, a.date, split.mainCommission, a);
-        if (a.assistantId) push("as:" + a.id, "as", a.assistantId, a.date, split.assistantCommission, a);
+        if (Utils.isRenter(emps[a.employeeId])) { if (a.assistantId) push("as:" + a.id, "as", a.assistantId, cd, split.assistantCommission, a); return; }
+        if (Utils.isParceriaAppt(a)) { push("par:" + a.id, "par", a.employeeId, cd, -split.mainCommission, a); return; }
+        push("am:" + a.id, "am", a.employeeId, cd, split.mainCommission, a);
+        if (a.assistantId) push("as:" + a.id, "as", a.assistantId, cd, split.assistantCommission, a);
       });
       DB.all("transactions").forEach(function (t) {
-        if (t.isTip && t.employeeId && !Utils.isRenter(emps[t.employeeId]) && t.date >= Utils.TIP_COMMISSION_START) push("tip:" + t.id, "tip", t.employeeId, t.date, t.amount, t);
+        if (t.isTip && t.employeeId && !Utils.isRenter(emps[t.employeeId]) && Utils.linkedCommDate(t) >= Utils.TIP_COMMISSION_START) push("tip:" + t.id, "tip", t.employeeId, Utils.linkedCommDate(t), t.amount, t);
       });
       DB.all("commissionBonuses").forEach(function (b) {
         push("bon:" + b.id, "bon", b.employeeId, b.date || (b.month ? b.month + "-01" : null), b.amount, b);
       });
       DB.all("productConsumptions").forEach(function (c) {
         if (Utils.isRenter(emps[c.employeeId])) return;
-        push("con:" + c.id, "con", c.employeeId, c.date, -(Number(c.employeeShare) || 0), c);
+        push("con:" + c.id, "con", c.employeeId, Utils.linkedCommDate(c), -(Number(c.employeeShare) || 0), c);
       });
       // 16/12/2026: parte do profissional nas taxas de maquininha (desconto).
       Utils.machineFeeShareItems(emps).forEach(function (f) {
@@ -689,7 +738,7 @@
         var f = Utils.machineFeeOf(t);
         if (!(f.fee > 0)) return;
         var amount = Math.round(f.fee * pct) / 100;
-        out.push({ employeeId: a.employeeId, date: a.date, txn: t, appt: a, machine: f.machine, rate: f.rate, fee: f.fee, percent: pct, amount: amount });
+        out.push({ employeeId: a.employeeId, date: Utils.commDate(a), txn: t, appt: a, machine: f.machine, rate: f.rate, fee: f.fee, percent: pct, amount: amount });
       });
       return out;
     },
@@ -723,7 +772,7 @@
       ["insert", "insertMany", "update", "remove", "removeWhere", "setTable", "mergeFieldUpdate", "mergeRecordUpdate", "importJSON"].forEach(function (m) {
         if (typeof DB[m] !== "function") return;
         var orig = DB[m];
-        DB[m] = function () { Utils._ledgerCache = null; return orig.apply(DB, arguments); };
+        DB[m] = function () { Utils._ledgerCache = null; Utils._lateApptCache = null; return orig.apply(DB, arguments); };
       });
       DB.__ledgerPatched = true;
     },
@@ -806,7 +855,7 @@
       setTimeout(function () { Utils._ledgerCache = null; }, 0);
       return res;
     },
-    invalidateCommissionLedger: function () { Utils._ledgerCache = null; },
+    invalidateCommissionLedger: function () { Utils._ledgerCache = null; Utils._lateApptCache = null; },
     // Resumo de um profissional num período: devido (valor efetivo dos itens
     // com data no período), pago (quitado desses itens + "pago sem item" com
     // fim de período dentro do intervalo), itens em aberto (para pagar).
@@ -871,7 +920,9 @@
     tipsForRange: function (employeeId, range) {
       var cutoff = Utils.TIP_COMMISSION_START;
       var items = (window.DB && DB.all ? DB.all("transactions") : []).filter(function (t) {
-        return t.isTip && t.employeeId === employeeId && t.date >= cutoff && t.date >= range.start && t.date <= range.end;
+        if (!t.isTip || t.employeeId !== employeeId) return false;
+        var d = Utils.linkedCommDate(t);
+        return d >= cutoff && d >= range.start && d <= range.end;
       }).sort(function (a, b) { return (a.date || "").localeCompare(b.date || ""); });
       var total = Math.round(items.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0) * 100) / 100;
       return { total: total, items: items };

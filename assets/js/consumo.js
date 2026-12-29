@@ -227,7 +227,7 @@
     // funcionário num mês — usado para reduzir o "Devido" no comissionamento.
     deductionFor: function (employeeId, monthKey) {
       var items = DB.all("productConsumptions").filter(function (c) {
-        return c.employeeId === employeeId && Utils.monthKey(c.date) === monthKey;
+        return c.employeeId === employeeId && Utils.monthKey(Utils.linkedCommDate(c)) === monthKey;
       });
       var total = items.reduce(function (s, c) { return s + (Number(c.employeeShare) || 0); }, 0);
       return { total: round2(total), items: items };
@@ -240,7 +240,9 @@
     // por lançamento, o filtro é exato, sem aproximação por mês.
     deductionForRange: function (employeeId, range) {
       var items = DB.all("productConsumptions").filter(function (c) {
-        return c.employeeId === employeeId && c.date >= range.start && c.date <= range.end;
+        if (c.employeeId !== employeeId) return false;
+        var d = Utils.linkedCommDate(c); // concluído com atraso: acompanha o atendimento
+        return d >= range.start && d <= range.end;
       });
       var total = items.reduce(function (s, c) { return s + (Number(c.employeeShare) || 0); }, 0);
       return { total: round2(total), items: items };

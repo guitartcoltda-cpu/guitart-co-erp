@@ -1317,7 +1317,7 @@
     });
     box.querySelector("#ab-only").addEventListener("click", function () {
       guardApptTransition(appt.id, ["agendado"], function () {
-        DB.update("appointments", appt.id, { status: "concluido" });
+        DB.update("appointments", appt.id, freezeCommissionFields(appt, { status: "concluido" }));
         DB.log("Agenda", "Finalizou o atendimento de " + appt.date + " " + appt.time + apptLogTag(appt) + " — a receita de " + Utils.fmtMoney(total) + " já estava lançada (nada novo no financeiro)", { refId: appt.id });
         Modal.close(); Toast.show("Atendimento finalizado — a receita que já existia foi mantida", "success"); render();
       }, function (fresh) {
@@ -1418,6 +1418,14 @@
       patch.commissionPercent = emp ? (Number(emp.commissionRate) || 0) : 0;
     }
     patch.parceriaAtClose = isParceriaMethod(patch.paymentMethod || appt.paymentMethod, methods);
+    // Concluído com atraso, em período já pago: a comissão entra no fechamento
+    // em aberto (ver Utils.lateCommissionDate).
+    var late = Utils.lateCommissionDate(appt);
+    if (late) {
+      patch.commissionDate = late;
+      DB.log("Comissões", "Atendimento de " + Utils.fmtDate(appt.date) + " " + appt.time + apptLogTag(appt) + " concluído com atraso: o período já estava pago, a comissão entra no fechamento em aberto (" + Utils.fmtDate(late) + ")", { refId: appt.id });
+      setTimeout(function () { Toast.show("O período de " + Utils.fmtDate(appt.date) + " já foi pago: a comissão deste atendimento entra no fechamento em aberto.", "info", 7000); }, 400);
+    }
     return patch;
   }
 

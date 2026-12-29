@@ -340,7 +340,7 @@
     var clientsById = {}; clients.forEach(function (c) { clientsById[c.id] = c; });
     var employeesById = {}; employeesAll.forEach(function (e) { employeesById[e.id] = e; });
     var productsById = {}; products.forEach(function (p) { productsById[p.id] = p; });
-    var apptsAll = DB.all("appointments").filter(function (a) { return a.status === "concluido" && a.date >= range.start && a.date <= range.end; });
+    var apptsAll = DB.all("appointments").filter(function (a) { return a.status === "concluido" && Utils.commDate(a) >= range.start && Utils.commDate(a) <= range.end; });
 
     var resumoRows = [];
     var apptPrincipalRows = [];
@@ -380,7 +380,7 @@
           assistantName = asstEmp ? asstEmp.name : "";
         }
         apptPrincipalRows.push([
-          Utils.fmtDate(a.date), a.time, e.name, e.role,
+          Utils.fmtDate(a.date), a.time + (Utils.lateNoteText(a) ? " (" + Utils.lateNoteText(a) + ")" : ""), e.name, e.role,
           c ? c.name : "", s ? s.name : "", isParc ? "Sim" : "Não",
           isParc ? 0 : a.price,
           round2(a.commissionPercent != null ? a.commissionPercent : (e.commissionRate || 0)),
@@ -398,7 +398,7 @@
         var mainEmp = employeesById[a.employeeId];
         var split = Utils.apptCommissionSplit(a, mainEmp);
         apptAssistenteRows.push([
-          Utils.fmtDate(a.date), a.time, e.name, mainEmp ? mainEmp.name : "",
+          Utils.fmtDate(a.date), a.time + (Utils.lateNoteText(a) ? " (" + Utils.lateNoteText(a) + ")" : ""), e.name, mainEmp ? mainEmp.name : "",
           c ? c.name : "", s ? s.name : "", a.price, split.assistantCommission
         ]);
       });
@@ -431,7 +431,7 @@
 
       (r.machineFeeItems || []).forEach(function (f) {
         var c = clientsById[f.appt.clientId];
-        taxaRows.push([Utils.fmtDate(f.date), e.name, c ? c.name : "", f.txn.paymentMethod, Number(f.txn.installments) || 1, f.machine ? f.machine.name : "", f.txn.amount, round2(f.rate), f.fee, f.percent, f.amount]);
+        taxaRows.push([Utils.fmtDate(f.appt.date), e.name, c ? c.name : "", f.txn.paymentMethod, Number(f.txn.installments) || 1, f.machine ? f.machine.name : "", f.txn.amount, round2(f.rate), f.fee, f.percent, f.amount]);
       });
 
       paymentsFor(e.id).forEach(function (t) {
@@ -570,7 +570,7 @@
   // atendimento — Utils.apptCommissionSplit() faz a divisão entre os dois.
   function computeRows() {
     var range = currentRange();
-    var appointments = DB.all("appointments").filter(function (a) { return a.status === "concluido" && a.date >= range.start && a.date <= range.end; });
+    var appointments = DB.all("appointments").filter(function (a) { return a.status === "concluido" && Utils.commDate(a) >= range.start && Utils.commDate(a) <= range.end; });
     var employeesAll = DB.all("employees");
     // Índices montados uma única vez por chamada (em vez de um .find()/
     // .filter() varrendo o array inteiro para cada funcionário/agendamento
@@ -597,7 +597,9 @@
     // dentro do "devido". Quem recebeu gorjeta aparece mesmo sem comissão.
     var tipsByEmployee = {};
     allTransactions.forEach(function (t) {
-      if (!t.isTip || !t.employeeId || t.date < Utils.TIP_COMMISSION_START || t.date < range.start || t.date > range.end) return;
+      if (!t.isTip || !t.employeeId) return;
+      var td = Utils.linkedCommDate(t);
+      if (td < Utils.TIP_COMMISSION_START || td < range.start || td > range.end) return;
       tipsByEmployee[t.employeeId] = true;
     });
     // BUG CORRIGIDO (19/11/2026): quem tem taxa padrão 0% sumia da lista mesmo
@@ -966,7 +968,7 @@
     var clientsById = {}; clients.forEach(function (c) { clientsById[c.id] = c; });
     var employeesById = {}; employeesAll.forEach(function (x) { employeesById[x.id] = x; });
     var range = currentRange();
-    var apptsAll = DB.all("appointments").filter(function (a) { return a.status === "concluido" && a.date >= range.start && a.date <= range.end; });
+    var apptsAll = DB.all("appointments").filter(function (a) { return a.status === "concluido" && Utils.commDate(a) >= range.start && Utils.commDate(a) <= range.end; });
     var apptsMain = apptsAll.filter(function (a) { return a.employeeId === employeeId; }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
     var apptsAsst = apptsAll.filter(function (a) { return a.assistantId === employeeId; }).sort(function (a, b) { return a.date.localeCompare(b.date) || a.time.localeCompare(b.time); });
 
@@ -974,7 +976,7 @@
       var s = servicesById[a.serviceId];
       var c = clientsById[a.clientId];
       return '<tr>' +
-        '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + '</td>' +
+        '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + Utils.lateNoteHtml(a) + '</td>' +
         '<td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
         '<td>' + Utils.escapeHtml(s ? s.name : "-") + (roleLabel ? ' <span class="small text-muted">(' + roleLabel + ')</span>' : '') + '</td>' +
         '<td class="text-right text-num">' + Utils.fmtMoney(a.price) + '</td>' +
@@ -1025,7 +1027,7 @@
       // "Desconto por Atendimentos em Parceria" logo abaixo).
       var parceriaBadge = isParc ? ' <span class="badge badge-info">Parceria</span>' : '';
       return '<tr' + (isParc ? ' class="text-muted"' : '') + '>' +
-        '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + '</td>' +
+        '<td>' + Utils.fmtDate(a.date) + ' · ' + a.time + Utils.lateNoteHtml(a) + '</td>' +
         '<td>' + Utils.escapeHtml(c ? c.name : "-") + '</td>' +
         '<td>' + Utils.escapeHtml(s ? s.name : "-") + (label ? ' <span class="small text-muted">(' + label + ')</span>' : '') + parceriaBadge + '</td>' +
         '<td class="text-right text-num">' + Utils.fmtMoney(isParc ? 0 : a.price) + '</td>' +
@@ -1277,7 +1279,7 @@
       feeTot += f.fee;
       var forma = t.paymentMethod + (t.paymentMethod === "Cartão de Crédito" ? " " + (Number(t.installments) || 1) + "x" : "");
       return '<tr>' +
-        '<td>' + Utils.fmtDate(f.date) + '</td>' +
+        '<td>' + Utils.fmtDate(f.appt.date) + Utils.lateNoteHtml(f.appt) + '</td>' +
         '<td>' + Utils.escapeHtml(c ? c.name : "-") + '<div class="small text-muted">' + Utils.escapeHtml(sv ? sv.name : "") + '</div></td>' +
         '<td>' + Utils.escapeHtml(forma) + '<div class="small text-muted">' + Utils.escapeHtml(f.machine ? f.machine.name : "-") + (t.isDeposit ? " · sinal" : "") + '</div></td>' +
         '<td class="text-right text-num">' + Utils.fmtMoney(t.amount) + '</td>' +
